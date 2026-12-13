@@ -415,7 +415,7 @@
     continuous: { label:'지속 함정', en:'함정 카드', icon:'fa-infinity' },
     counter:    { label:'카운터 함정', en:'함정 카드', icon:'fa-rotate-left' }
   };
-  const QUICK_RE = /\(퀵 이펙트\)|\(Quick Effect\)|（クイックエフェクト）|자신\s*\/\s*상대 턴에|상대 턴에도\s*발동|自分・相手ターンに|either player's turn/i;
+  const QUICK_RE = /\(퀵 이펙트\)|이 효과는 상대 턴에도 발동할 수 있다|\(Quick Effect\)|（クイックエフェクト）|자신\s*\/\s*상대 턴에|상대 턴에도\s*발동|自分・相手ターンに|either player's turn/i;
 
   function classify(m) {
     const b = m.base;
@@ -493,7 +493,7 @@
       }
       kinds.add(e.kind); ssSet.add(e.ss);
       const kname = cls.kind === 'monster' || e.kind === 'quick' ? (KIND_FULL[e.kind] || '발동하는 효과') : '발동하는 효과';
-      lines.push({ head: e.label, text: `${kname}${e.kind === 'trigger' ? (e.opt ? ' (임의)' : ' (강제)') : ''} · 스펠 스피드 ${e.ss}${e.dmgOK === true ? ' · 데미지 스텝 가능' : e.dmgOK === false ? ' · 데미지 스텝 불가' : ''}${src}` });
+      lines.push({ head: e.label, text: `${kname}${e.cq ? ' (조건을 만족하면 유발즉시 효과로 상대 턴에도 발동)' : ''}${e.kind === 'trigger' ? (e.opt ? ' (임의)' : ' (강제)') : ''} · 스펠 스피드 ${e.ss}${e.dmgOK === true ? ' · 데미지 스텝 가능' : e.dmgOK === false ? ' · 데미지 스텝 불가' : ''}${src}` });
     }
     if (cls.kind === 'monster') for (const k of ['quick', 'ignition', 'trigger']) if (kinds.has(k)) lines.push({ text: KIND_RULE[k], rule: true });
     if (anyNoChain) lines.push({ text: '체인 블록을 만들지 않는 효과는 발동하지 않으므로 그 적용에 체인할 수 없고, 「하루 우라라」 같은 발동·효과 무효 카드의 대상이 되는 체인도 없습니다. 체인 탭의 「체인 밖」 칸에서 시뮬레이션할 수 있습니다.', rule: true });
@@ -645,7 +645,7 @@
     }).join('');
     if (pending) queueMicrotask(() => ensureFaqKo(m).then(() => { $$(`[data-trf="${m.kid}"]`).forEach(el => { el.innerHTML = faqInner(m, state.faqLang); }); }));
     const date = m.faq.meta && m.faq.meta.ja && m.faq.meta.ja.date;
-    return `${pending ? '<p class="text-[11px] text-amber-300 mb-1.5"><i class="fa-solid fa-circle-notch spin mr-1"></i>한국어로 번역 중… (일본어 원문 표시 중)</p>' : ''}${failed ? '<p class="text-[11px] text-rose-300 mb-1.5">번역에 실패해 영어 번역을 표시합니다.</p>' : ''}<ul class="flex flex-col gap-1.5">${lis}</ul>${date ? `<p class="text-[10px] text-slate-600 mt-2">공식 갱신일 ${esc(date)}</p>` : ''}`;
+    return `${pending ? '<p class="text-[11px] text-amber-300 mb-1.5"><i class="fa-solid fa-circle-notch spin mr-1"></i>한국어로 번역 중… (일본어 원문 표시 중)</p>' : ''}${failed ? `<p class="text-[11px] text-rose-300 mb-1.5">번역에 실패해 영어 번역을 표시합니다. <button type="button" data-faq-retry="${m.kid}" class="ml-1 underline font-bold text-amber-300">다시 번역</button></p>` : ''}<ul class="flex flex-col gap-1.5">${lis}</ul>${date ? `<p class="text-[10px] text-slate-600 mt-2">공식 갱신일 ${esc(date)}</p>` : ''}`;
   }
 
   // ======================================================================
@@ -743,11 +743,23 @@
     for (const [re, to] of KO_FIX) out = out.replace(re, to);
     return out;
   }
-  async function gtx(text, sl = 'ja') {
-    const r = await fetch(TR_URL + sl, { method: 'POST', body: new URLSearchParams({ q: text }) });
+  async function gtxOnce(text, sl, alt) {
+    // alt: 요청 제한(429) 등으로 실패했을 때 쓰는 다른 번역 창구
+    const url = alt ? 'https://clients5.google.com/translate_a/t?client=dict-chrome-ex&tl=ko&sl=' + sl : TR_URL + sl;
+    const r = await fetch(url, { method: 'POST', body: new URLSearchParams({ q: text }) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
-    return ((d && d[0]) || []).map(x => (x && x[0]) || '').join('');
+    const out = alt ? (Array.isArray(d) ? d.map(x => Array.isArray(x) ? x[0] : x).join('') : '') : ((d && d[0]) || []).map(x => (x && x[0]) || '').join('');
+    if (!out.trim()) throw new Error('empty');
+    return out;
+  }
+  // 실패하면 잠시 기다렸다가 다시 시도 (기본 창구 → 다른 창구 → 기본 창구)
+  async function gtx(text, sl = 'ja') {
+    let err;
+    for (let i = 0; i < 3; i++) {
+      try { return await gtxOnce(text, sl, i === 1); } catch (e) { err = e; await new Promise(r => setTimeout(r, 700 * (i + 1))); }
+    }
+    throw err;
   }
   // 동시에 3건까지만 요청
   const trQueue = []; let trActive = 0;
@@ -797,6 +809,14 @@
   }
   function scheduleQaKo(id) { queueMicrotask(() => ensureQaKo(id).then(() => updateQaDom(id))); }
 
+  // 번역 실패 후 「다시 번역」
+  document.addEventListener('click', (ev) => {
+    const b = ev.target.closest && ev.target.closest('[data-faq-retry]');
+    if (!b) return;
+    const m = cardCache.get(Number(b.dataset.faqRetry)); if (!m) return;
+    TR_FAIL.delete(faqKey(m));
+    $$(`[data-trf="${m.kid}"]`).forEach(el => { el.innerHTML = faqInner(m, state.faqLang); });
+  });
   // ---------- 공식 보충(FAQ) 번역 ----------
   function faqItems(m) {
     const entries = m.faq && m.faq.entries;
@@ -1227,6 +1247,7 @@
   window.addEventListener('hashchange', () => { if ((location.hash || '#') !== curRoute) { curRoute = location.hash || '#'; route(); } });
 
   function route() {
+    TR_FAIL.clear();   // 화면을 옮기면 실패했던 번역을 다시 시도
     const h = curRoute;
     const m = h.match(/^#c(\d+)$/);
     if (m) { switchView('search'); showCard(Number(m[1])); }
@@ -1600,23 +1621,38 @@
   const splitEffects = (t) => String(t || '').replace(/\r\n?/g, '\n').split(SEG_RE).map(x => x.trim()).filter(x => /^[\u2460-\u2473]\s*[:：]/.test(x));
   // OCG 텍스트에는 「(퀵 이펙트)」 표기가 없는 유발즉시 효과가 많으므로 타이밍 문구로도 판별
   const QUICK_TIMING_FIRST = /(발동했을|발동되었을)\s*때|(일반 소환|특수 소환|반전 소환|소환)할 (?:때|시기)|소환하는 시기|発動した時|召喚する際/;
-  const QUICK_TIMING = /(상대|자신\s*\/\s*상대|자신이나 상대|서로)(?:의)?\s*(턴|메인 페이즈|배틀 페이즈|배틀 스텝|데미지 스텝)\s*(에|의|중|및)|배틀 스텝(?:에|중|시)|데미지 스텝(?:시|중)에|데미지 계산시|相手(ターン|メインフェイズ|バトルフェイズ)|ダメージ計算時/;
-  // 몬스터의 「공격 선언시」「데미지 스텝 개시시」「데미지 계산 전」은 유발 효과 (공식 FAQ 분류)
-  const TRIG_TIMING = /공격 선언시|공격 선언했을|데미지 스텝 개시시|데미지 계산 전에|攻撃宣言時|ダメージステップ開始時|ダメージ計算前/;
+  const QUICK_TIMING = /(상대|자신\s*\/\s*상대|자신이나 상대|서로)(?:의)?\s*(턴|메인 페이즈|배틀 페이즈|배틀 스텝|데미지 스텝)(?:\s*[12])?\s*(에|의|중|및)|배틀 스텝 중|데미지 스텝(?:시|중)에|相手(ターン|メインフェイズ|バトルフェイズ)/;
+  // 몬스터의 「공격 선언시」「데미지 스텝 개시시」「데미지 계산 전 / 계산시 / 계산 후」「~ 종료시」는 유발 효과 (공식 FAQ 분류)
+  const TRIG_TIMING = /공격 선언시|공격 선언했을|(?:페이즈|스텝|턴) (?:개시시|종료시)|데미지 계산\s*(?:전|후)에|데미지 계산시|배틀 스텝에|드로우 전에|소환 성공시|페이즈마다|攻撃宣言時|ダメージステップ開始時|ダメージ計算前|ダメージ計算時|ダメージ計算後/;
   // 「발동」 문구가 없는 예전 텍스트: 「리버스 :」「~했을 때, ~한다」「~할 때마다」
-  const OLD_TRIG = /^(?:[①-⑳]\s*[:：]\s*)?(?:리버스\s*[:：]|[^.。]*?(?:(?:했|되었|됐|졌|었|았|였|켰|렸|겼|쳤|웠|냈|줬)을\s*(?:경우|때)|때마다|(?:페이즈|스텝)\s*시|공격 선언시)[,，])/;
+  const OLD_TRIG = /^(?:[①-⑳]\s*[:：]\s*)?(?:리버스\s*[:：]|[^.。]*?(?:(?:했|되었|됐|졌|었|았|였|켰|렸|겼|쳤|웠|냈|줬|났)을\s*(?:경우|때)|줄 때|때마다|(?:페이즈|스텝)\s*시(?:에)?|공격 선언시)(?:[,，]|\s))/;
+  // 번호(①②) 없는 예전 텍스트는 여러 효과가 한 덩어리이므로 문장 단위로 본다
+  const oldSents = (t) => /^[①-⑳]\s*[:：]/.test(t) ? [t] : String(t).split(/(?<=[.。])\s*|\n/).filter(Boolean);
+  const oldTrig = (t) => oldSents(t).some(x => !/발동할 수 없|대신|동안|넘었으면|넘은 만큼|할 수 없게/.test(x) && OLD_TRIG.test(x));
   // 스탠바이·엔드·드로우 페이즈를 지정해 발동하는 효과는 유발 효과
-  const PHASE_TRIGGER = /(스탠바이|엔드|드로우) 페이즈(에|시)[^.。]*?(발동할 수 있다|발동한다)|(スタンバイ|エンド|ドロー)フェイズに[^。]*?(発動できる|発動する)|during (?:the|your|each) (?:Standby|End|Draw) Phase/i;
-  // 「~했을 경우 / ~되었을 때 / ~된 경우」처럼 일이 일어난 것을 조건으로 하는 문구 (유발 효과)
-  const KO_EVENT = /(?:했|되었|됐|졌|었|았|였|켰|렸|겼|쳤|웠|냈|섰|갔|왔|줬|봤)을\s*(?:경우|때)|(?:한|된|진|받은|준|낸|잃은|넣은|보낸|버린)\s*(?:경우|때)/;
-  function effKind(t) {
+  const PHASE_TRIGGER = /(스탠바이|엔드|드로우) 페이즈(에|시|마다)[^.。]*?(발동할 수 있다|발동한다)|(スタンバイ|エンド|ドロー)フェイズに[^。]*?(発動できる|発動する)|during (?:the|your|each) (?:Standby|End|Draw) Phase/i;
+  // 「~했을 경우 / ~되었을 때 / ~된 경우 / ~할 때마다」처럼 일이 일어난 것을 조건으로 하는 문구 (유발 효과)
+  //  「있을 경우」는 상태 조건이므로 제외. 과거형은 앞 글자의 받침(ㅆ)으로 판별
+  const KO_EVENT = { test: (h) => /(?:한|된|진|받은|준|낸|잃은|넣은|보낸|버린)\s*(?:경우|때)|때마다/.test(h)
+    || [...String(h).matchAll(/([가-힣])을\s*(?:경우|때)/g)].some(m => m[1] !== '있' && (m[1].charCodeAt(0) - 0xAC00) % 28 === 20) };
+  // 평소에는 기동 효과이고, 조건을 만족하면 상대 턴에도 발동할 수 있는 효과 (공식 FAQ: 기동 효과 / 조건부 유발즉시 효과)
+  const COND_QUICK = /(?:경우|한),?\s*이 효과는 상대 턴에도 발동할 수 있다|場合、この効果は相手ターンでも発動できる/;
+  const condQuick = (t) => COND_QUICK.test(t);
+  function effKind(t0) {
+    const t = String(t0).replace(COND_QUICK, '');
     if (QUICK_RE.test(t) || QUICK_TIMING_FIRST.test(t)) return 'quick';
-    if (!/발동|発動/.test(t) && OLD_TRIG.test(t)) return 'trigger';
-    if (TRIG_TIMING.test((String(t).match(/^([\s\S]*?)(?:발동할 수 있다|발동한다|発動できる|発動する)/) || [, t])[1])) return 'trigger';
-    const head = (String(t).replace(/^[\u2460-\u2473]\s*[:：]\s*/, '').match(/^([\s\S]*?)(?:발동할 수 있다|발동한다)/) || [])[1];
-    if (head && /[가-힣]/.test(head) && /(경우|때)/.test(head) && !PHASE_TRIGGER.test(t)) {
+    if (!/발동(?:할 수 있다|한다)|発動/.test(t) && oldTrig(t)) return 'trigger';
+    const head = (t.replace(/^[①-⑳]\s*[:：]\s*/, '').match(/^([\s\S]*?)(?:발동할 수 있다|발동한다|発動できる|発動する)/) || [])[1];
+    const h = head == null ? t : head;
+    // 데미지 스텝 중의 일정 구간 / 효과의 대상이 된 그 체인 위에서 발동하는 효과는 유발즉시 효과
+    if (/데미지 스텝 개시시부터 데미지 계산\s*전까지|(?:효과|공격 \/ 효과)의 대상이 되었을 때|효과의 발동시에/.test(h)) return 'quick';
+    // 데미지 계산시: 임의로 발동하는 효과는 대부분 유발즉시 효과, 반드시 발동하는 효과는 유발 효과
+    if (/데미지 계산시/.test(h) && !/발동한다/.test(t.slice(h.length, h.length + 12))) return 'quick';
+    if (TRIG_TIMING.test(h)) return 'trigger';
+    if (head && /[가-힣]/.test(head)) {
+      if (PHASE_TRIGGER.test(head + '발동한다')) return 'trigger';
       if (KO_EVENT.test(head)) return 'trigger';
-      return QUICK_TIMING.test(t) ? 'quick' : 'ignition';   // 「패에 존재하고, ~적을 경우」: 상태 조건 → 기동 효과
+      return QUICK_TIMING.test(head) ? 'quick' : 'ignition';   // 「패에 존재하고, ~적을 경우」: 상태 조건 → 기동 효과
     }
     if (/(경우|때)[^.。]*?(발동할 수 있다|발동한다)|(場合|時)[^。]*?(発動できる|発動する)|\b(If|When)\b[^.]*?:/i.test(t) || PHASE_TRIGGER.test(t)) return 'trigger';
     if (QUICK_TIMING.test(t)) return 'quick';
@@ -1625,7 +1661,7 @@
   const isOptional = (t) => /발동할 수 있다|発動できる|\byou can\b/i.test(t);
   // 발동하는 효과: 「발동할 수 있다 / 발동한다」. 「~를 발동할 수 없다」 같은 지속 효과 문구는 제외
   const isActivated = (t) => /발동할 수 있다|발동한다(?![가-힣])|発動できる|発動する(?!こと)|\byou can\b|\(Quick Effect\)|^(?:[\u2460-\u2473]\s*[:：]\s*)?(?:if|when|during)\b[^.]*?:/i.test(t)
-    || (!/발동|대신|동안|존재하는 한/.test(t) && OLD_TRIG.test(t));
+    || (/^[①-⑳]\s*[:：]/.test(t) ? /^[①-⑳]\s*[:：]\s*리버스\s*[:：]/.test(t) : oldTrig(t));
   const isTargeting = (t) => /대상으로 (?:하고|하여|해서|해)|対象として|対象に|target/i.test(t);
   function negGuess(t) {
     if (/발동을 무효|発動を無効|negate (?:the|its|that) activation/i.test(t)) return 'act';
@@ -1754,7 +1790,7 @@
       return {
         label: `${isP ? '펜듈럼 ' : ''}${num}의 효과`, text: x, num, key, isChain, kind, ss,
         nkind: isChain ? null : (fk && fk !== 'chain' ? fk : 'continuous'),
-        src: fk ? 'faq' : 'text', fkind: fk, isAct: false,
+        src: fk ? 'faq' : 'text', fkind: fk, isAct: false, cq: kind === 'ignition' && condQuick(x),
         opt: f.mand === true ? false : isOptional(x), dmgOK: f.dmg, faqLoc: f.loc, faqLines: f.lines || [], faqIdx: f.idx || []
       };
     };
@@ -2251,7 +2287,7 @@
       // 3. 발동할 수 있는 턴 / 페이즈
       if (e.isAct && cls.kind === 'spell' && cls.ss === 1 && !mine) r.err.push('일반·지속·장착·필드·의식 마법은 자신 턴의 메인 페이즈에만 발동할 수 있습니다.');
       if (e.isAct && b.property === 'quickplay' && !mine && !l.wasSet) r.err.push('상대 턴에는 패의 속공 마법을 발동할 수 없습니다. 이전 턴까지 세트해 둔 카드라면 「미리 세트됨」을 체크하세요.');
-      if (cls.kind === 'monster' && e.kind === 'ignition' && !mine) r.err.push('기동 효과는 자신의 메인 페이즈에만 발동할 수 있습니다.');
+      if (cls.kind === 'monster' && e.kind === 'ignition' && !e.cq && !mine) r.err.push('기동 효과는 자신의 메인 페이즈에만 발동할 수 있습니다.');
       // 발동 조건 부분(「발동할 수 있다」 앞)만 본다: 처리 문구의 「상대 턴에서 세어서」 등은 제외
       const condHead = normOld(((e.text.replace(/^[①-⑳]\s*[:：]\s*/, '').match(/^([\s\S]*?)(?:발동할 수 있다|발동한다)/) || [])[1] || '').split(/[.。]/).pop());
       if (/(?<!\/\s*)상대(?:의)? (?:턴|메인 페이즈|배틀 페이즈)(?:에|중에)(?![도서])/.test(condHead) && !/자신\s*\/\s*상대|자신이나 상대|자신 또는 상대/.test(condHead) && mine) r.err.push('상대 턴에만 발동할 수 있는 효과입니다.');
@@ -2264,7 +2300,7 @@
       // 3-1. 페이즈 (기동 효과·스펠 스피드 1 마법은 메인 페이즈 / 텍스트에 적힌 페이즈·타이밍)
       {
         const PH = CH.phase || 'main1', inMain = PH === 'main1' || PH === 'main2', phKo = PHASE_KO[PH] + (CH.dmg ? '(데미지 스텝)' : '');
-        if ((e.kind === 'ignition' && !e.isAct) || (e.isAct && cls.kind === 'spell' && cls.ss === 1)) {
+        if ((e.kind === 'ignition' && !e.isAct && !e.cq) || (e.isAct && cls.kind === 'spell' && cls.ss === 1)) {
           if (!inMain) r.err.push(`${e.isAct ? '스펠 스피드 1 마법 카드' : '기동 효과'}는 메인 페이즈에만 발동할 수 있습니다. 지금은 ${phKo}입니다.`);
         }
         const head = normOld(((e.text.replace(/^[\u2460-\u2473]\s*[:：]\s*/, '').match(/^([\s\S]*?)(?:발동할 수 있다|발동한다)/) || [])[1] || '').split(/[.。]/).pop());
@@ -5431,7 +5467,7 @@
   route();
   loadIndex(false);
   // 로컬 개발 서버에서만: 전체 카드 텍스트 점검용 판정 함수
-  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__ygo = { analyze, classify, effKind, isActivated, actZone, effLocation, linkAction, targetSpec, summonSpec, costSpec, responseCond, summonNeg, guessOut, evMatches, immediatePart, resolvePart, faqClass, negGuess, textLang, splitEffects, CH, cardCache, protParse, equipSpec, DK, dkLoad, dkAutoBuild, dkMetaBuild, dkRoleInfo, dkDiagnose, dkMetaFind, dkFillExtra, dkToText, dkExportRows, dkCheck, dkRecommend, dkRole, dkPartners, dkCompatible, dkCtx, dkSimRun, dkRoleSearch, dkImport, dkToYdk, dkArchFind, dkLim, cantNegate, noChainTo, validateOut, validateChain, simulate, postTriggers, linkHtml, outHtml, resolveHtml, nextHtml, segocHtml, eventHtml };
+  if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__ygo = { ensureFaqKo, translateJa, gtxOnce, TR, TR_FAIL, analyze, classify, effKind, isActivated, actZone, effLocation, linkAction, targetSpec, summonSpec, costSpec, responseCond, summonNeg, guessOut, evMatches, immediatePart, resolvePart, faqClass, negGuess, textLang, splitEffects, CH, cardCache, protParse, equipSpec, DK, dkLoad, dkAutoBuild, dkMetaBuild, dkRoleInfo, dkDiagnose, dkMetaFind, dkFillExtra, dkToText, dkExportRows, dkCheck, dkRecommend, dkRole, dkPartners, dkCompatible, dkCtx, dkSimRun, dkRoleSearch, dkImport, dkToYdk, dkArchFind, dkLim, cantNegate, noChainTo, validateOut, validateChain, simulate, postTriggers, linkHtml, outHtml, resolveHtml, nextHtml, segocHtml, eventHtml };
 })();
 </script>
 </body>
