@@ -44,7 +44,7 @@ function duM(kid) {
   if (!duLight.has(kid)) {
     const c = duRow(kid); if (!c) return null;
     duLight.set(kid, { kid, light: true, base: { cardType: c.ct, property: c.prop, properties: c.props || [], attribute: c.attr, level: c.lv, atk: c.atk, def: c.def }, name: { ko: c.name, ja: '', en: '' }, text: { ko: c.text || '', ja: '', en: '' }, pend: { ko: '', ja: '', en: '' }, koPrints: [], faq: null, qaIds: [], qaShown: 0, qaQuery: '', pd: null });
-    loadCard(kid).then(() => { if (state.view === 'duel') renderDuel(); }).catch(() => {});
+    if (!DUI.noFetch) loadCard(kid).then(() => { if (state.view === 'duel') renderDuel(); }).catch(() => {});
   }
   return duLight.get(kid);
 }
@@ -58,7 +58,7 @@ const duBase = (c, k) => c.token ? (c[k + '0'] || 0) : Number((duRow(c.kid) || {
 const duStat = (c, k) => {
   const b = duBase(c, k), m = c.mod && c.mod[k];
   if (!m) return b;
-  return Math.max(0, (m.set != null ? m.set : b) + (m.d || 0) + (m.t || 0));
+  return Math.max(0, (m.tset != null ? m.tset : m.set != null ? m.set : b) + (m.d || 0) + (m.t || 0));
 };
 const duLv = (c) => Math.max(0, duBase(c, 'lv') + ((c.mod && c.mod.lv && (c.mod.lv.d || 0)) || 0));
 
@@ -343,7 +343,7 @@ function duEndTurn() {
   if (n > 6) duMsg('warn', `${duPN(DU.turn)}의 패가 ${n}장입니다. 6장이 되도록 버린 뒤에 턴을 넘기는 것이 맞습니다.`);
   duSnap();
   // 「턴 종료시까지」 적용되던 수치·제한을 되돌린다
-  for (const x of duAll()) { const m = x.c.mod; if (m) for (const k of Object.keys(m)) if (m[k].t) m[k].t = 0; }
+  for (const x of duAll()) { const m = x.c.mod; if (m) for (const k of Object.keys(m)) { m[k].t = 0; delete m[k].tset; } }
   DU.locks = DU.locks.filter(k => k.until === 'duel' || (k.until === 'next' && k.turn === DU.turnNo));
   DU.turn = duOther(DU.turn); DU.turnNo++; DU.ns = 0; DU.used = {}; DU.atkd = {}; DU.posd = {}; DU.battle = null; DU.ev = null; DUI.trig = [];
   duLog(`──── ${DU.turnNo}턴: ${duPN(DU.turn)}의 턴 ────`);
@@ -380,7 +380,7 @@ function duAttack(id) {
       duAfter();
     };
     if (!opp.length) { decl(null); return; }
-    DUI.pick = { title: '공격 대상을 고르세요', max: 1, min: 1, sel: [], ok: (x) => (x.z === 'mz' || x.z === 'emz') && x.c.ctrl !== p, done: (ids) => decl(ids[0]), extra: { label: '직접 공격', go: () => decl(null) } };
+    DUI.pick = { title: '공격 대상을 고르세요', max: 1, min: 1, sel: [], ok: (x) => (x.z === 'mz' || x.z === 'emz') && x.c.ctrl !== p, done: (ids) => decl(ids[0]), extra: { label: '직접 공격 (효과로 가능할 때)', go: () => { duMsg('warn', '상대 필드에 몬스터가 있으면 직접 공격할 수 없습니다. 직접 공격할 수 있는 효과가 적용 중일 때만 맞는 행동입니다.'); decl(null); } } };
     renderDuel();
   });
 }
@@ -448,7 +448,7 @@ function duActivate(id, effIdx, opt = {}) {
   const commit = () => {
     const j = duJudge(l), r = j && j.v ? j.v[j.v.length - 1] : null;
     // 엔진 메시지 중 체인 탭 화면을 가리키는 문장은 보드에 맞게 고친다. 유발 목록에서 올린 효과는 타이밍이 이미 확인된 것.
-    const fix = (a) => a.filter(x => !(opt.trig && /공격 선언시에 발동하는 효과입니다|체인 0의 상황에서 유발/.test(x))).map(x => x.replace(/\s*위(?:의)? 「체인 0 · 상황」[^.]*\./g, '').replace('아래 「동시 유발 정리」 순서대로', '「유발된 효과」에 표시된 순서대로').trim()).filter(Boolean);
+    const fix = (a) => a.filter(x => !(opt.trig && /공격 선언시에 발동하는 효과입니다|체인 0의 상황에서 유발/.test(x))).map(x => x.replace(/\s*위(?:의)? 「체인 0 · 상황」[^.]*\./g, '').replace('아래 「동시 유발 정리」 순서대로', '「유발된 효과」에 표시된 순서대로').replace(/\s*상단의 「[^」]*」을 켜세요\./, '').replace(/\s*상단에서 페이즈를 바꾸세요\./, '').trim()).filter(Boolean);
     const chk2 = { err: chk.err.concat(fix(r ? r.err : [])), warn: chk.warn.concat(fix(r ? r.warn : [])) };
     duConfirm(chk2, () => {
       duSnap();
@@ -503,7 +503,8 @@ function duActivate(id, effIdx, opt = {}) {
     DUI.pick = { title: `코스트: ${cost.zone === 'field' ? '필드' : cost.zone}의 카드 ${cost.n}장 ${ko}`, max: cost.n, min: cost.n, sel: [], ok, piles: z === 'field' || z === 'hand' ? [] : [z], done: (ids) => { l.costB = ids; pickTargets(); } };
     renderDuel();
   };
-  pickCost();
+  // 발동 자체가 룰에 맞지 않으면 코스트·대상을 고르기 전에 먼저 알린다
+  if (chk.err.length) duConfirm({ err: chk.err.splice(0), warn: chk.warn.splice(0) }, pickCost); else pickCost();
 }
 function duPass() {
   if (!DU.chain.length) return;
@@ -560,34 +561,47 @@ function duSteps() {
   if (DUI.steps && DUI.steps.i === R.i) return DUI.steps.list;
   const l = DU.chain[R.i], S = R.st[R.i], f = duFind(l.cid), c = f ? f.c : null, p = l.p, op = duOther(p);
   const e = c ? duEffs(c)[l.eff] : null, list = [];
-  const add = (label, run, auto = true) => list.push({ label, run, auto, done: false });
+  const add = (label, run, auto = true) => { if (!list.some(x => x.label === label)) list.push({ label, run, auto, done: false }); };
   if (S.s === 'ok' && e) {
     const r = resolvePart(e.text) || '';
     const tgs = () => l.tg.map(duFind).filter(Boolean);
     const subj = () => { const t = tgs().filter(x => duOnField(x.z)); if (t.length) return t.map(x => x.c); const s = duFind(l.cid); return s && duOnField(s.z) ? [s.c] : []; };
+    // 몬스터에 적용하는 처리의 대상: 「전부 / 모든」이면 그 필드의 몬스터 전체, 아니면 대상 → 효과를 발동한 몬스터 → 장착된 몬스터. 못 정하면 고르게 한다.
+    const isMZ = (x) => x && (x.z === 'mz' || x.z === 'emz');
+    const subjM = (s) => {
+      if (/전부|모든/.test(s) && /몬스터/.test(s)) { const ps = /상대 필드/.test(s) && !/자신 필드/.test(s) ? [op] : /자신 필드/.test(s) && !/상대 필드/.test(s) ? [p] : [p, op]; const a = ps.flatMap(q => duMons(q).map(x => x.c)).filter(x => x.face !== 'down'); if (a.length) return a; }
+      const t = tgs().filter(isMZ); if (t.length) return t.map(x => x.c);
+      const me = duFind(l.cid); if (isMZ(me)) return [me.c];
+      if (me && me.c.eq) { const h = duFind(me.c.eq); if (isMZ(h)) return [h.c]; }
+      return [];
+    };
+    const onM = (s, label, fn) => add(`${subjM(s).map(x => '「' + duName(x) + '」').join(' · ') || '고른 몬스터'}: ${label}`, (next) => {
+      const a = subjM(s); if (a.length) { a.forEach(fn); next(); return; }
+      DUI.pick = { title: `${label} — 적용할 몬스터를 고르세요`, max: 5, min: 1, sel: [], ok: isMZ, done: (ids) => { ids.map(duFind).filter(Boolean).forEach(x => fn(x.c)); next(); } }; renderDuel();
+    });
     const movedKinds = new Set();
     for (const mv of S.moves) {
       const x = duFind(mv.cid); if (!x) continue;
-      const how = mv.to === 'gy' ? (mv.type === 'destroy' ? 'destroy' : mv.type === 'discard' ? 'discard' : 'send') : mv.to === 'banished' ? 'banish' : mv.to === 'hand' ? 'hand' : mv.to === 'deck' ? 'deck' : null;
+      const how = { destroy: 'destroy', discard: 'discard', gy: 'send', banish: 'banish', hand: 'hand', deck: 'deck', release: 'release' }[mv.type] || null;
       movedKinds.add(mv.type);
-      if (how) add(`「${duName(x.c)}」 → ${{ destroy: '파괴', discard: '버림', send: '묘지로', banish: '제외', hand: '패로', deck: '덱으로' }[how]}`, (next) => { duSend(mv.cid, how, { by: p }); next(); });
-      else if ((mv.to === 'field' || mv.to === 'set') && !duOnField(x.z)) add(`「${duName(x.c)}」 특수 소환`, (next) => { duSpecial(mv.cid, p, next); });
+      if (how) add(`「${duName(x.c)}」 → ${{ destroy: '파괴', discard: '버림', send: '묘지로', banish: '제외', hand: '패로', deck: '덱으로', release: '릴리스' }[how]}`, (next) => { duSend(mv.cid, how, { by: p }); next(); });
+      else if (mv.type === 'summon') add(`「${duName(x.c)}」 특수 소환`, (next) => { const y = duFind(mv.cid); if (y && !duOnField(y.z)) duSpecial(mv.cid, p, next); else next(); });
       else if (mv.type === 'control') add(`「${duName(x.c)}」의 컨트롤을 얻음`, (next) => { duControl(mv.cid, p); next(); });
       else if (mv.type === 'facedown') add(`「${duName(x.c)}」 → 뒷면 수비 표시`, (next) => { x.c.face = 'down'; x.c.pos = 'def'; next(); });
     }
     const who = (s) => /서로|양쪽 플레이어/.test(s) ? [p, op] : /상대는|상대가|상대에게|상대의 LP/.test(s) && !/자신은/.test(s) ? [op] : [p];
-    for (const s of r.split(/(?<=[.。])\s*/)) {
+    for (const s of r.split(/(?<=[가-힣)\]"][.。])\s+/)) {
       let m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11;
       if ((m1 = s.match(/(\d+)장(?:을)?\s*드로우/))) who(s).forEach(q => add(`${duPN(q)}: ${m1[1]}장 드로우`, (next) => { duDraw(q, +m1[1]); next(); }));
       if ((m2 = s.match(/(\d+)\s*(?:포인트(?:의)? )?데미지를 (?:준다|주고|받는다|받고)/))) { const q = /자신은|받는다|받고/.test(s) && !/상대/.test(s) ? [p] : /서로/.test(s) ? [p, op] : [op]; q.forEach(x => add(`${duPN(x)}: ${m2[1]} 데미지`, (next) => { duLP(x, -m2[1], '효과 데미지'); duEv('battleDmg', c, { effect: true }); next(); })); }
       if ((m3 = s.match(/(\d+)\s*(?:LP|라이프 포인트|포인트)?(?:를|을)?\s*회복/))) who(s).forEach(q => add(`${duPN(q)}: LP ${m3[1]} 회복`, (next) => { duLP(q, +m3[1], '회복'); next(); }));
       if ((m4 = s.match(/(공격력|수비력|공격력\s*\/\s*수비력)(?:은|을|이|도)?[^.。]*?(\d+)\s*(?:포인트 )?(올린다|올리고|오른다|올라간다|내린다|내리고|내려간다|(?:이|가|으로|로)?\s*(?:된다|한다|하고|되고))/))) {
-        const ks = /\//.test(m4[1]) ? ['atk', 'def'] : [m4[1] === '수비력' ? 'def' : 'atk'], n = +m4[2], up = /올|오른/.test(m4[3]), dn = /내/.test(m4[3]), temp = /턴 종료시까지|엔드 페이즈(?:시)?까지|데미지 스텝 종료시까지|데미지 계산시에만/.test(s);
-        add(`${subj().map(x => '「' + duName(x) + '」').join(' · ') || '(대상 없음)'}: ${m4[1]} ${up ? '+' + n : dn ? '-' + n : '= ' + n}${temp ? ' (턴 종료시까지)' : ''}`, (next) => { subj().forEach(x => ks.forEach(k => duMod(x, k, up ? n : dn ? -n : null, up || dn ? null : n, temp))); next(); });
+        const ks = /\//.test(m4[1]) ? ['atk', 'def'] : [m4[1] === '수비력' ? 'def' : 'atk'], n = +m4[2], up = /올|오른/.test(m4[3]), dn = /내/.test(m4[3]), temp = /턴 종료시까지|엔드 페이즈(?: 종료)?(?:시)?까지|이 턴(?:에|의)|데미지 스텝 종료시까지|데미지 계산시에만/.test(s);
+        onM(s, `${m4[1]} ${up ? '+' + n : dn ? '-' + n : '= ' + n}${temp ? ' (턴 종료시까지)' : ''}`, (x) => ks.forEach(k => duMod(x, k, up ? n : dn ? -n : null, up || dn ? null : n, temp)));
       }
-      if ((m5 = s.match(/레벨을?\s*(\d+)(?:개)?\s*(올린다|올리고|내린다|내리고)/))) add(`${subj().map(x => '「' + duName(x) + '」').join(' · ')}: 레벨 ${/올/.test(m5[2]) ? '+' : '-'}${m5[1]}`, (next) => { subj().forEach(x => duMod(x, 'lv', /올/.test(m5[2]) ? +m5[1] : -m5[1], null, false)); next(); });
-      if (/뒷면 수비 표시로 (?:한다|하고)/.test(s) && !movedKinds.has('facedown')) add(`${subj().map(x => '「' + duName(x) + '」').join(' · ')}: 뒷면 수비 표시로`, (next) => { subj().forEach(x => { x.face = 'down'; x.pos = 'def'; }); next(); });
-      else if ((m6 = s.match(/(수비 표시|공격 표시)로 (?:한다|하고)|표시 형식을 변경/))) add(`${subj().map(x => '「' + duName(x) + '」').join(' · ')}: ${m6[1] ? m6[1] + '로' : '표시 형식 변경'}`, (next) => { subj().forEach(x => { if (duIsLink(x)) return; x.pos = m6[1] ? (m6[1] === '수비 표시' ? 'def' : 'atk') : (x.pos === 'atk' ? 'def' : 'atk'); x.face = 'up'; }); next(); });
+      if ((m5 = s.match(/레벨을?\s*(\d+)(?:개)?\s*(올린다|올리고|내린다|내리고)/)) && !/패의 몬스터/.test(s)) onM(s, `레벨 ${/올/.test(m5[2]) ? '+' : '-'}${m5[1]}`, (x) => duMod(x, 'lv', /올/.test(m5[2]) ? +m5[1] : -m5[1], null, false));
+      if (/뒷면 수비 표시로 (?:한다|하고)/.test(s) && !movedKinds.has('facedown')) onM(s, '뒷면 수비 표시로', (x) => { if (duIsLink(x)) return; x.face = 'down'; x.pos = 'def'; delete x.mod; });
+      else if ((m6 = s.match(/(수비 표시|공격 표시)로 (?:한다|하고)|표시 형식을 변경/))) onM(s, m6[1] ? m6[1] + '로' : '표시 형식 변경', (x) => { if (duIsLink(x)) return; x.pos = m6[1] ? (m6[1] === '수비 표시' ? 'def' : 'atk') : (x.pos === 'atk' ? 'def' : 'atk'); x.face = 'up'; });
       if ((m7 = s.match(/([가-힣A-Za-z]*\s?카운터)를\s*(\d+)개\s*(?:놓는다|놓고|얹는다|얹고)/))) add(`${subj().map(x => '「' + duName(x) + '」').join(' · ')}: ${m7[1]} +${m7[2]}`, (next) => { subj().forEach(x => { x.ctr = (x.ctr || 0) + (+m7[2]); }); next(); });
       if ((m8 = s.match(/코인 토스를\s*(\d+)회/))) add(`코인 토스 ${m8[1]}회`, (next) => { const rs = Array.from({ length: +m8[1] }, () => Math.random() < 0.5 ? '앞' : '뒤'); duLog(`코인 토스: ${rs.join(' · ')}`); duMsg('info', `코인 토스 결과: ${rs.join(' · ')}`); next(); });
       if ((m9 = s.match(/주사위를\s*(\d+)회/))) add(`주사위 ${m9[1]}회`, (next) => { const rs = Array.from({ length: +m9[1] }, () => 1 + Math.floor(Math.random() * 6)); duLog(`주사위: ${rs.join(' · ')}`); duMsg('info', `주사위 결과: ${rs.join(' · ')}`); next(); });
@@ -601,8 +615,8 @@ function duSteps() {
         const n = +((s.match(/\)\s*(?:를|을)?\s*(\d+)장/) || [])[1] || 1), a = +((m11[2].match(/공\s*(\d+)/) || [])[1] || 0), d = +((m11[2].match(/수\s*(\d+)/) || [])[1] || 0);
         add(`${m11[1]} ${n}장 특수 소환 (공 ${a} / 수 ${d})`, (next) => { for (let i = 0; i < n; i++) duToken(/상대 필드/.test(s) ? op : p, m11[1], a, d, /수비 표시/.test(s) ? 'def' : 'atk'); next(); });
       } else if (/이 카드를[^.。]*?특수 소환/.test(s) && c && !duOnField((duFind(c.id) || {}).z)) add(`「${duName(c)}」 특수 소환`, (next) => duSpecial(c.id, p, next));
-      else if (/(?:대상|그) (?:의 )?몬스터를[^.。]*?특수 소환/.test(s.replace('대상의', '대상 의')) && tgs().some(t => !duOnField(t.z)) && !S.moves.some(mv => mv.to === 'field')) tgs().filter(t => !duOnField(t.z)).forEach(t => add(`「${duName(t.c)}」 특수 소환`, (next) => duSpecial(t.c.id, p, next)));
-      else if (/특수 소환(?:한다|하고|할 수 있다)/.test(s) && !S.moves.some(mv => mv.to === 'field')) {
+      else if (/(?:대상|그) (?:의 )?몬스터를[^.。]*?특수 소환/.test(s.replace('대상의', '대상 의')) && tgs().some(t => !duOnField(t.z)) && !S.moves.some(mv => mv.type === 'summon')) tgs().filter(t => !duOnField(t.z)).forEach(t => add(`「${duName(t.c)}」 특수 소환`, (next) => duSpecial(t.c.id, p, next)));
+      else if (/특수 소환(?:한다|하고|할 수 있다)/.test(s) && !S.moves.some(mv => mv.type === 'summon')) {
         const zs = ['hand', 'deck', 'gy', 'ban', 'extra'].filter(z => new RegExp({ hand: '패', deck: '(?<!엑스트라 )덱', gy: '묘지', ban: '제외', extra: '엑스트라 덱' }[z]).test(s));
         if (zs.length) add(`${zs.map(z => DU_ZKO[z]).join(' / ')}에서 몬스터를 골라 특수 소환`, (next) => duPickPile(/상대(?:의)? 묘지/.test(s) ? op : p, zs, '특수 소환할 몬스터', (ids) => { const go = (i) => i >= ids.length ? next() : duSpecial(ids[i], p, () => go(i + 1)); go(0); }), false);
       }
@@ -613,6 +627,7 @@ function duSteps() {
     const row = duRow(l.kid) || {};
     if (l.isAct && row.prop === 'equip' && l.tg.length) add(`「${l.name}」을(를) 대상 몬스터에 장착`, (next) => { const s = duFind(l.cid); if (s) s.c.eq = l.tg[0]; next(); });
   }
+  list.choose = !!e && /●/.test(e.text) && list.length > 1;
   DUI.steps = { i: R.i, list };
   return list;
 }
@@ -630,7 +645,7 @@ function duRunSteps(only) {
 }
 function duMod(c, k, d, set, temp) {
   c.mod = c.mod || {}; const m = c.mod[k] = c.mod[k] || {};
-  if (set != null) { m.set = set; m.d = 0; m.t = 0; }
+  if (set != null) { if (temp) m.tset = set; else { m.set = set; m.d = 0; } m.t = 0; }
   else if (temp) m.t = (m.t || 0) + d; else m.d = (m.d || 0) + d;
   duLog(`「${duName(c)}」: ${{ atk: '공격력', def: '수비력', lv: '레벨' }[k]} ${set != null ? '= ' + set : (d >= 0 ? '+' : '') + d}${temp ? ' (턴 종료시까지)' : ''} → ${k === 'lv' ? duLv(c) : duStat(c, k)}.`);
 }
@@ -776,18 +791,18 @@ function duCardHtml(c, x, opt = {}) {
   if ((c.mats || []).length) badge.push(`<span class="absolute top-0 right-0 text-[8px] font-bold px-0.5 bg-slate-950/90 text-white rounded">소재 ${c.mats.length}</span>`);
   if (c.ctr) badge.push(`<span class="absolute top-3 left-0 text-[8px] font-bold px-0.5 bg-violet-600 text-white rounded">C${c.ctr}</span>`);
   if (c.eq) badge.push('<span class="absolute top-3 right-0 text-[8px] px-0.5 bg-emerald-700 text-white rounded"><i class="fa-solid fa-link"></i></span>');
-  return `<button type="button" data-du="card" data-id="${c.id}" class="relative block ${opt.cls || 'w-full h-full'} ${ring} rounded ${def ? 'rotate-90 scale-[0.8]' : ''}" title="${hidden ? '' : esc(duName(c))}">${face}${badge.join('')}</button>`;
+  return `<button type="button" data-du="card" data-id="${c.id}" class="relative block ${opt.cls || 'w-full h-full md:w-auto md:aspect-[3/4]'} ${ring} rounded ${def ? 'rotate-90 scale-[0.8]' : ''}" title="${hidden ? '' : esc(duName(c))}">${face}${badge.join('')}</button>`;
 }
 function duZoneHtml(p, z, i) {
   const c = z === 'emz' ? DU.emz[i] : z === 'fz' ? DU.p[p].fz : DU.p[p][z][i];
   const lab = z === 'fz' ? '필드' : z === 'emz' ? 'EX' : '';
   const bg = z === 'mz' || z === 'emz' ? 'bg-orange-950/30 border-orange-900/50' : z === 'fz' ? 'bg-emerald-950/40 border-emerald-900/50' : 'bg-teal-950/30 border-teal-900/50';
-  return `<div class="relative aspect-[3/4] rounded border ${bg} flex items-center justify-center">${c ? duCardHtml(c, { c, p: z === 'emz' ? c.ctrl : p, z, i }) : `<button type="button" data-du="zone" data-p="${p}" data-z="${z}" data-i="${i}" class="w-full h-full text-[9px] text-slate-700 font-bold">${lab}</button>`}</div>`;
+  return `<div class="relative aspect-[3/4] md:aspect-square rounded border ${bg} flex items-center justify-center">${c ? duCardHtml(c, { c, p: z === 'emz' ? c.ctrl : p, z, i }) : `<button type="button" data-du="zone" data-p="${p}" data-z="${z}" data-i="${i}" class="w-full h-full text-[9px] text-slate-700 font-bold">${lab}</button>`}</div>`;
 }
 function duSideHtml(p) {
   const P = DU.p[p], isTurn = DU.turn === p, top = p !== DU.pov;
   const pile = (z, n, icon) => `<button type="button" data-du="pile" data-p="${p}" data-z="${z}" class="flex-1 min-w-0 px-1 py-1 rounded bg-slate-800 border border-slate-700 text-[10px] text-slate-300 font-bold"><i class="fa-solid ${icon} mr-0.5 text-slate-500"></i>${DU_ZKO[z].replace('엑스트라 덱', '엑덱')} <span class="text-white">${n}</span></button>`;
-  const hand = `<div class="flex flex-wrap gap-1 ${top ? 'justify-center' : ''} min-h-[40px]">${P.hand.map((c, i) => duCardHtml(c, { c, p, z: 'hand', i }, { cls: 'w-10 h-14 shrink-0' })).join('') || '<span class="text-[10px] text-slate-600 self-center">패 없음</span>'}</div>`;
+  const hand = `<div class="flex flex-wrap gap-1 ${top ? 'justify-center' : ''} min-h-[40px]">${P.hand.map((c, i) => duCardHtml(c, { c, p, z: 'hand', i }, { cls: 'w-10 h-14 md:w-[52px] md:h-[72px] shrink-0' })).join('') || '<span class="text-[10px] text-slate-600 self-center">패 없음</span>'}</div>`;
   const info = `<div class="flex items-center gap-1.5">
     <span class="text-[11px] font-black px-1.5 py-0.5 rounded ${isTurn ? 'bg-amber-500 text-ink-900' : 'bg-slate-700 text-slate-300'}">${esc(P.name)}${isTurn ? ' · 턴' : ''}</span>
     <button type="button" data-du="lp" data-p="${p}" class="text-sm font-black text-white px-2 py-0.5 rounded bg-slate-800 border border-slate-600">LP ${P.lp}</button>
@@ -837,8 +852,9 @@ function duChainHtml() {
         <p class="text-xs font-black text-amber-300 mb-1">체인 ${R.i + 1} 처리: 「${esc(l.name)}」 ${esc(l.label)}</p>
         ${e ? `<p class="text-[11px] text-slate-300 leading-relaxed break-keep mb-1.5">${esc(e.text)}</p>` : ''}
         ${R.st[R.i].s !== 'ok' ? '<p class="text-[11px] text-rose-300 mb-1.5">이 효과는 적용되지 않습니다. 필요한 처리가 있으면 보드에서 직접 옮기세요.</p>' : ''}
+        ${steps.choose ? '<p class="text-[11px] text-amber-200 mb-1">여러 효과 중 하나를 고르는 카드입니다. 고른 효과에 해당하는 단계만 누르세요.</p>' : ''}
         ${steps.length ? `<div class="flex flex-col gap-1 mb-2">${steps.map((s, i) => `<button type="button" data-du="step" data-i="${i}" ${s.done ? 'disabled' : ''} class="text-left px-2 py-1.5 rounded text-[11px] font-bold ${s.done ? 'bg-slate-800 text-slate-500 line-through' : 'bg-emerald-900/60 text-emerald-100 border border-emerald-700'}"><i class="fa-solid ${s.done ? 'fa-check' : s.auto ? 'fa-play' : 'fa-hand-pointer'} mr-1"></i>${esc(s.label)}</button>`).join('')}</div>` : (R.st[R.i].s === 'ok' ? '<p class="text-[11px] text-slate-400 mb-2">자동으로 처리할 수 있는 부분을 찾지 못했습니다. 효과 텍스트대로 보드의 카드를 직접 옮긴 뒤 다음으로 넘어가세요.</p>' : '')}
-        <div class="flex gap-2">${steps.some(s => !s.done) ? '<button type="button" data-du="stepall" class="flex-1 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-black">제안대로 처리</button>' : ''}<button type="button" data-du="resnext" class="flex-1 px-3 py-2 rounded-lg bg-amber-500 text-ink-900 text-xs font-black">${R.i > 0 ? '다음 (체인 ' + R.i + ')' : '체인 처리 끝'}</button></div></div>`;
+        <div class="flex gap-2">${steps.choose ? '' : steps.some(s => !s.done) ? '<button type="button" data-du="stepall" class="flex-1 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-black">제안대로 처리</button>' : ''}<button type="button" data-du="resnext" class="flex-1 px-3 py-2 rounded-lg bg-amber-500 text-ink-900 text-xs font-black">${R.i > 0 ? '다음 (체인 ' + R.i + ')' : '체인 처리 끝'}</button></div></div>`;
     }
     out.push(`<div class="rounded-xl border border-amber-700/60 bg-ink-800 p-2.5"><p class="text-xs font-black text-amber-400 mb-1.5"><i class="fa-solid fa-link mr-1"></i>체인 ${R ? '처리 중' : '(발동 순서)'}</p>${R ? ctl.replace('class="mt-2 ', 'class="mb-2 ') : ''}<div class="flex flex-col gap-1">${links}</div>${R ? '' : ctl}</div>`);
   }
@@ -944,16 +960,8 @@ function renderDuel() {
   const phases = DU_PH.map(([k, ko]) => `<button type="button" data-du="ph" data-v="${k}" class="flex-1 px-0.5 py-1.5 rounded text-[10px] font-black ${DU.phase === k ? 'bg-amber-500 text-ink-900' : 'bg-slate-800 text-slate-400'}">${ko}</button>`).join('');
   const msgs = DUI.msgs.slice(-6).map(m => `<p class="text-[11px] leading-relaxed break-keep ${m.t === 'err' ? 'text-rose-300' : m.t === 'warn' ? 'text-amber-300' : 'text-slate-300'}"><i class="fa-solid ${m.t === 'err' ? 'fa-circle-xmark' : m.t === 'warn' ? 'fa-triangle-exclamation' : 'fa-scale-balanced'} mr-1"></i>${esc(m.x)}</p>`).join('');
   const locks = DU.locks.map((k, i) => `<p class="text-[11px] text-amber-200 break-keep flex gap-1"><span class="flex-1"><b>${esc(duPN(k.p))}</b> · ${esc(k.text)} <span class="text-slate-500">(${esc(k.src || '')})</span></span><button type="button" data-du="unlock" data-i="${i}" class="text-slate-500"><i class="fa-solid fa-xmark"></i></button></p>`).join('');
-  root.innerHTML = `<div class="flex flex-col gap-2 md:grid md:grid-cols-[clamp(320px,calc((100vh-360px)*0.75),440px)_minmax(0,1fr)] md:gap-4 md:items-start">
+  root.innerHTML = `<div class="flex flex-col gap-2 md:grid md:grid-cols-[clamp(300px,min(calc(100vh-450px),56vw),640px)_minmax(0,1fr)] xl:grid-cols-[clamp(300px,min(calc((100vh-450px)/1.15),48vw),640px)_minmax(0,1fr)] md:gap-4 md:items-start xl:[zoom:1.15]">
     <div class="contents md:flex flex-col gap-2 min-w-0">
-    <div class="flex items-center gap-1.5">
-      <span class="text-xs font-black text-white">${DU.turnNo}턴 · <span class="text-amber-400">${esc(duPN(DU.turn))}</span></span><span class="flex-1"></span>
-      <button type="button" data-du="undo" class="px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200" ${DUI.undo.length ? '' : 'disabled'}><i class="fa-solid fa-rotate-left mr-1"></i>되돌리기</button>
-      <button type="button" data-du="showlog" class="px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200"><i class="fa-solid fa-scroll mr-1"></i>기록</button>
-      <button type="button" data-du="more" class="px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200"><i class="fa-solid fa-ellipsis"></i></button>
-    </div>
-    ${DUI.more ? `<div class="grid grid-cols-2 gap-1.5"><button type="button" data-du="pov" class="px-2 py-2 rounded-lg bg-slate-700 text-white text-[11px] font-bold">시점 바꾸기 (위아래 뒤집기)</button><button type="button" data-du="hide" class="px-2 py-2 rounded-lg bg-slate-700 text-white text-[11px] font-bold">${DU.hide ? '상대 패 · 세트 카드 보이기' : '상대 패 · 세트 카드 가리기'}</button><button type="button" data-du="token" class="px-2 py-2 rounded-lg bg-slate-700 text-white text-[11px] font-bold">토큰 만들기</button><button type="button" data-du="newduel" class="px-2 py-2 rounded-lg bg-rose-800 text-white text-[11px] font-bold">새 듀얼</button></div>` : ''}
-    <div class="flex gap-1">${phases}<button type="button" data-du="endturn" class="px-2 py-1.5 rounded bg-sky-700 text-white text-[10px] font-black whitespace-nowrap">턴 종료</button></div>
     ${pk ? `<div class="sticky top-0 z-30 rounded-xl border border-emerald-500 bg-emerald-950 p-2.5 flex flex-wrap items-center gap-2"><span class="text-xs text-emerald-100 font-bold flex-1 break-keep">${esc(pk.title)} <span class="text-emerald-300">(${pk.sel.length}/${pk.max})</span></span>
       ${(pk.piles || []).map(z => `<button type="button" data-du="pkpile" data-z="${z}" class="px-2 py-1.5 rounded-lg bg-slate-700 text-white text-[11px] font-bold">${DU_ZKO[z]}에서</button>`).join('')}
       ${pk.extra ? `<button type="button" data-du="pkextra" class="px-2.5 py-1.5 rounded-lg bg-rose-600 text-white text-xs font-black">${esc(pk.extra.label)}</button>` : ''}
@@ -962,10 +970,18 @@ function renderDuel() {
     ${duBoardHtml()}
     ${duSideHtml(me)}
     </div>
-    <div class="contents md:flex flex-col gap-2 min-w-0 md:sticky md:top-2 md:max-h-[calc(100vh-110px)] md:overflow-y-auto">
+    <div class="contents md:flex flex-col gap-2 min-w-0 md:sticky md:top-3 md:max-h-[calc(100vh-100px)] xl:max-h-[calc((100vh-100px)/1.15)] md:overflow-y-auto">
+    <div class="order-first md:order-none flex items-center gap-1.5">
+      <span class="text-xs font-black text-white">${DU.turnNo}턴 · <span class="text-amber-400">${esc(duPN(DU.turn))}</span></span><span class="flex-1"></span>
+      <button type="button" data-du="undo" class="px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200" ${DUI.undo.length ? '' : 'disabled'}><i class="fa-solid fa-rotate-left mr-1"></i>되돌리기</button>
+      <button type="button" data-du="showlog" class="px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200"><i class="fa-solid fa-scroll mr-1"></i>기록</button>
+      <button type="button" data-du="more" class="px-2 py-1.5 rounded-lg bg-slate-800 border border-slate-700 text-[10px] font-bold text-slate-200"><i class="fa-solid fa-ellipsis"></i></button>
+    </div>
+    ${DUI.more ? `<div class="order-first md:order-none grid grid-cols-2 gap-1.5"><button type="button" data-du="pov" class="px-2 py-2 rounded-lg bg-slate-700 text-white text-[11px] font-bold">시점 바꾸기 (위아래 뒤집기)</button><button type="button" data-du="hide" class="px-2 py-2 rounded-lg bg-slate-700 text-white text-[11px] font-bold">${DU.hide ? '상대 패 · 세트 카드 보이기' : '상대 패 · 세트 카드 가리기'}</button><button type="button" data-du="token" class="px-2 py-2 rounded-lg bg-slate-700 text-white text-[11px] font-bold">토큰 만들기</button><button type="button" data-du="newduel" class="px-2 py-2 rounded-lg bg-rose-800 text-white text-[11px] font-bold">새 듀얼</button></div>` : ''}
+    <div class="order-first md:order-none flex gap-1">${phases}<button type="button" data-du="endturn" class="px-2 py-1.5 rounded bg-sky-700 text-white text-[10px] font-black whitespace-nowrap">턴 종료</button></div>
     ${(() => { const h = duChainHtml(); if (!h) return ''; const n = DUI.trig.filter(t => !t.missed).length;
       return `<div class="${pk ? 'hidden md:flex' : 'flex'} sticky bottom-[68px] md:static z-20 flex-col gap-1 rounded-xl shadow-2xl shadow-black md:shadow-none"><button type="button" data-du="dock" class="md:hidden self-end px-2.5 py-1 rounded-full bg-slate-700 border border-slate-500 text-[10px] font-black text-white"><i class="fa-solid ${DUI.dockMin ? 'fa-chevron-up' : 'fa-chevron-down'} mr-1"></i>${DUI.dockMin ? `펼치기 · 체인 ${DU.chain.length}${n ? ' · 유발 ' + n : ''}${DU.battle ? ' · 전투' : ''}` : '접고 필드 보기'}</button><div class="${DUI.dockMin ? 'hidden md:flex' : 'flex'} max-h-[44vh] md:max-h-none overflow-y-auto flex-col gap-2">${h}</div></div>`; })()}
-    ${msgs ? `<div class="rounded-xl border border-slate-700 bg-ink-800/70 p-2.5"><div class="flex items-center mb-1"><p class="text-xs font-black text-slate-200 flex-1"><i class="fa-solid fa-gavel text-amber-400 mr-1"></i>심판</p><button type="button" data-du="clrmsg" class="text-[10px] text-slate-500">지우기</button></div>${msgs}</div>` : ''}
+    <div class="rounded-xl border border-slate-700 bg-ink-800/70 p-2.5"><div class="flex items-center mb-1"><p class="text-xs font-black text-slate-200 flex-1"><i class="fa-solid fa-gavel text-amber-400 mr-1"></i>심판</p>${msgs ? '<button type="button" data-du="clrmsg" class="text-[10px] text-slate-500">지우기</button>' : ''}</div>${msgs || '<p class="text-[11px] text-slate-400 leading-relaxed break-keep">카드를 누르면 할 수 있는 행동이 나옵니다. 「?」 카드는 눌러서 무슨 카드인지 지정하고, 빈 존을 누르면 카드를 바로 놓을 수 있습니다. 룰에 맞지 않는 행동과 효과가 유발되는 순서는 여기에 안내됩니다.</p>'}</div>
     ${locks ? `<div class="rounded-xl border border-amber-800/60 bg-amber-950/20 p-2.5"><p class="text-xs font-black text-amber-300 mb-1">적용 중인 제한</p>${locks}</div>` : ''}
     <div class="rounded-xl border border-slate-800 bg-ink-800/40 p-2.5"><p class="text-[10px] font-black text-slate-500 mb-1">최근 기록</p>${DU.log.slice(-5).map(l => `<p class="text-[10px] text-slate-400 break-keep">${esc(l)}</p>`).join('')}</div>
     </div>
@@ -1063,7 +1079,7 @@ duLoadSaved();
 root.addEventListener('click', duClick);
 root.addEventListener('input', duInput);
 root.addEventListener('change', duInput);
-return { version: VERSION, render: renderDuel, get DU() { return DU; }, DUI, duStart, duFind, duAll, duActivate, duSummon, duAct, duJudge, duSteps, renderDuel };
+return { version: VERSION, render: renderDuel, get DU() { return DU; }, DUI, duStart, duFind, duAll, duActivate, duSummon, duAct, duJudge, duSteps, renderDuel, duRunSteps, duEndTurn, duSetPhase, duPass, duResolveStart, duResNext, duLP, duDraw, duStat, duLv, duOptKey, duEffs, resolvePart };
 
 }
 global.YGODuel = { version: VERSION, requires: REQUIRES, init };
