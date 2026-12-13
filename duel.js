@@ -105,6 +105,7 @@ function duMove(id, z, opt = {}) {
   if (zz === 'st' && idx == null) { idx = duFree(p, 'st'); if (idx < 0) { duMsg('err', `${duPN(p)}의 마법 & 함정 존에 빈 곳이 없습니다.`); return false; } }
   if (zz === 'emz' && idx == null) { idx = DU.emz.findIndex(x => !x); if (idx < 0) { duMsg('err', '엑스트라 몬스터 존에 빈 곳이 없습니다.'); return false; } }
   duRemove(id);
+  if (zz === 'ban') DU.tb = (DU.tb || 0) + 1;
   if (!duOnField(zz)) {
     // 엑시즈 소재는 주인의 묘지로
     (c.mats || []).forEach(mc => { DU.p[mc.own].gy.push(Object.assign(mc, { face: 'up' })); });
@@ -265,7 +266,7 @@ function duSummon(id, kind, opt = {}) {
     duSnap();
     const need = (kind === 'ns' || kind === 'mset') && !opt.noTrib ? duTributes(c) : 0;
     const fin = (tribs) => {
-      if ((tribs || []).length) c.adv = true;
+      if ((tribs || []).length) { c.adv = true; c.trib = tribs.map(t => ((duFind(t) || { c: {} }).c.kid)).filter(Boolean); }
       (tribs || []).forEach(tid => { const t = duFind(tid); if (t) { const nm = duName(t.c); duEv('release', t.c, { fromField: true, by: duCtrl(p) }); duMove(tid, 'gy'); duEv('gy', t.c, { fromField: true }); duLog(`${duPN(p)}: 「${nm}」을(를) 릴리스.`); } });
       const down = kind === 'mset';
       if (!duMove(id, 'mz', { p, face: down ? 'down' : 'up', pos: down || opt.pos === 'def' ? 'def' : 'atk' })) { duAfter(false); return; }
@@ -366,6 +367,7 @@ function duEndTurn() {
   // 「턴 종료시까지」 적용되던 수치·제한을 되돌린다
   for (const x of duAll()) { const m = x.c.mod; if (m) for (const k of Object.keys(m)) { m[k].t = 0; delete m[k].tset; } }
   DU.locks = DU.locks.filter(k => k.until === 'duel' || (k.until === 'next' && k.turn === DU.turnNo));
+  DU.tb = 0; DU.atkN = 0;
   DU.turn = duOther(DU.turn); DU.turnNo++; DU.ns = 0; DU.used = {}; DU.atkd = {}; DU.posd = {}; DU.battle = null; DU.ev = null; DUI.trig = [];
   duLog(`──── ${DU.turnNo}턴: ${duPN(DU.turn)}의 턴 ────`);
   DU.phase = 'draw'; DUI.undo.push(DUI.undo.pop());
@@ -385,6 +387,7 @@ function duAttack(id) {
   if (a.face === 'down' || a.pos !== 'atk') chk.err.push('앞면 공격 표시 몬스터만 공격할 수 있습니다.');
   const multi = duProp(a, 'multi'), maxAtk = multi ? Math.max(...multi.map(x => x.n || 2)) : 1;
   if ((DU.atkd[a.id] || 0) >= maxAtk) chk.err.push(maxAtk > 1 ? `이 몬스터는 1번의 배틀 페이즈에 ${maxAtk}회까지 공격할 수 있고, 이미 ${DU.atkd[a.id]}회 공격했습니다.` : '이 몬스터는 이번 턴에 이미 공격했습니다. 여러 번 공격할 수 있는 효과가 적용 중이라면 그대로 진행하세요.');
+  if (a.noAtkT === DU.turnNo) chk.err.push(`「${duName(a)}」은(는) 이번 턴에 발동한 효과 때문에 공격할 수 없습니다.`);
   if (duProp(a, 'noATK')) chk.err.push(`「${duName(a)}」은(는) 공격할 수 없습니다 (${duProp(a, 'noATK').map(x => x.src).join(' · ')}).`);
   if (DU.chain.length) chk.err.push('체인 처리 중에는 공격 선언을 할 수 없습니다.');
   chk.err.push(...duLockCheck(p, 'attack', a, f.z));
@@ -393,7 +396,7 @@ function duAttack(id) {
     const decl = (tid) => {
       duSnap();
       const t = tid ? duFind(tid) : null;
-      DU.atkd[a.id] = (DU.atkd[a.id] || 0) + 1;
+      DU.atkd[a.id] = (DU.atkd[a.id] || 0) + 1; DU.atkN = (DU.atkN || 0) + 1; duAccum({ ev: 'attack' });
       DU.battle = { a: a.id, d: t ? t.c.id : null, step: 'decl' };
       DU.ev = { type: 'attack', ctrl: duCtrl(p), kid: a.kid };
       duEv('attackDecl', a, { by: duCtrl(p), direct: !t });
@@ -407,6 +410,7 @@ function duAttack(id) {
       done: (ids) => {
         const t = duFind(ids[0]), e = [];
         if (t && duProp(t.c, 'noAT')) e.push(`「${duName(t.c)}」은(는) 공격 대상으로 할 수 없습니다 (${duProp(t.c, 'noAT').map(x => x.src).join(' · ')}).`);
+        (duProp(a, 'atkOnly') || []).forEach(y => { if (t && y.ph && !duPred(y.ph)(t.c)) e.push(`「${duName(a)}」은(는) 상대 필드에 ${y.ph}가 있는 동안 ${y.ph}만 공격할 수 있습니다.`); });
         const only = opp.filter(x => duProp(x.c, 'onlyAT'));
         if (t && only.length && !only.some(x => x.c.id === t.c.id)) e.push(`${only.map(x => '「' + duName(x.c) + '」').join(' · ')}의 효과로, 그 몬스터 이외에는 공격 대상으로 할 수 없습니다.`);
         duConfirm({ err: e, warn: [] }, () => decl(ids[0]));
@@ -425,7 +429,7 @@ function duBattleCalc() {
   const notes = [];
   const safe = (c) => { const l = duProp(c, 'noBD'); if (!l) return false; if (l.every(x => x.once)) { if (c.bdT === DU.turnNo) return false; c.bdT = DU.turnNo; } notes.push(`「${duName(c)}」은(는) 전투로 파괴되지 않습니다 (${[...new Set(l.map(x => x.src))].join(' · ')}${l.every(x => x.once) ? ', 1턴에 1번' : ''}).`); return true; };
   const kill = (c, by) => { if (!safe(c)) duSend(c.id, 'destroy', { battle: true, by }); };
-  const dmg = (pl, n, own, why) => { if (n <= 0) return; if (own && duProp(own, 'noBDmg')) { notes.push(`「${duName(own)}」의 효과로 ${duPN(pl)}이(가) 받는 전투 데미지는 0이 됩니다.`); return; } duLP(pl, -n, why || '전투 데미지'); duEv('battleDmg', a, { by: duCtrl(pa) }); };
+  const dmg = (pl, n, own, why) => { if (n <= 0) return; if (own && duProp(own, 'reflect')) { notes.push(`「${duName(own)}」의 효과로 ${duPN(pl)} 대신 ${duPN(duOther(pl))}이(가) 전투 데미지를 받습니다.`); pl = duOther(pl); own = null; } if (own && duProp(own, 'noBDmg')) { notes.push(`「${duName(own)}」의 효과로 ${duPN(pl)}이(가) 받는 전투 데미지는 0이 됩니다.`); return; } duLP(pl, -n, why || '전투 데미지'); duEv('battleDmg', a, { by: duCtrl(pa) }); };
   if (!fd) dmg(pd, A, null, '직접 공격');
   else {
     const d = fd.c;
@@ -440,11 +444,12 @@ function duBattleCalc() {
       duMsg('info', `전투 결과: 「${duName(a)}」 공격력 ${A2} vs 「${duName(d)}」 공격력 ${D}.`);
     } else {
       const D = duStat(d, 'def');
-      if (A2 > D) { if (duProp(a, 'pierce')) { notes.push(`「${duName(a)}」의 관통 효과: 수비력을 넘은 ${A2 - D}만큼 전투 데미지를 줍니다.`); dmg(pd, A2 - D, d); } kill(d, pa); duEv('battleWin', a, {}); }
+      if (A2 > D) { if (duProp(a, 'pierce')) { notes.push(`「${duName(a)}」의 관통 효과: 수비력을 넘은 ${A2 - D}만큼 전투 데미지를 줍니다.`); dmg(pd, (A2 - D) * (duProp(a, 'pierce').some(y => /배의 수치/.test(y.text || '')) ? 2 : 1), d); } kill(d, pa); duEv('battleWin', a, {}); }
       else if (A2 < D) dmg(pa, D - A2, a);
       duMsg('info', `전투 결과: 「${duName(a)}」 공격력 ${A2} vs 「${duName(d)}」 수비력 ${D}.${A2 > D && !duProp(a, 'pierce') ? ' 수비 표시 몬스터와의 전투이므로 상대에게 전투 데미지는 없습니다.' : ''}`);
     }
   }
+  duAfterBattle(b.a, b.d);
   notes.forEach(n => { duLog(n); duMsg('info', n); });
   DU.battle = null; DU.ev = { type: 'battle' };
   duAfter();
@@ -504,6 +509,8 @@ function duActivate(id, effIdx, opt = {}) {
         l.costB.forEach(cid => { duSend(cid, { banish: 'banish', discard: 'discard', release: 'release', deck: 'deck', gy: 'send' }[cost.type] || 'send', { by: p }); DU.baseDirty = true; });
       }
       if (key) DU.used[key] = true;
+      if (l.tg.length) c.tgt = l.tg.slice();
+      if (/이 효과를 발동(?:할 경우|하는 턴)[^.]*이 카드는 공격(?: 선언)?할 수 없다/.test(e.text)) c.noAtkT = DU.turnNo;
       DU.chain.push(l);
       duAccum({ ev: 'act', p, ct: row.ct, prop: row.prop, cid: c.id });
       DUI.trig = DUI.trig.filter(t => !(t.cid === c.id && t.eff === effIdx));
@@ -739,7 +746,7 @@ function duSpecial(id, p, next, ctx) {
     DUI.modal = { type: 'choice', title: `「${duName(f.c)}」 특수 소환`, opts: duIsLink(f.c) ? [['atk', '공격 표시']] : ctx && ctx.pos === 'def' ? [['def', '앞면 수비 표시']] : ctx && ctx.pos === 'atk' ? [['atk', '앞면 공격 표시']] : [['atk', '앞면 공격 표시'], ['def', '앞면 수비 표시']], done: (v) => {
       const c = f.c, fromExtra = f.z === 'extra';
       if (duMove(id, 'mz', { p, face: 'up', pos: v })) {
-        c.sum = 'ss'; c.sumTurn = DU.turnNo; if (chk.proper) c.proper = true;
+        c.sum = 'ss'; c.sumTurn = DU.turnNo; if (chk.proper) c.proper = true; { const rs = duResSrc(); if (rs && rs.id !== c.id) c.by = rs.id; }
         duLog(`${duPN(p)}: 「${duName(c)}」을(를) 특수 소환.`);
         duEv('summon', c, { sub: 'special', as: fromExtra ? duTypes(c).find(t => ['융합', '싱크로', '엑시즈', '링크'].includes(t)) : null, by: duCtrl(p) });
         if (!DU.chain.length && !DU.res) DU.ev = { type: 'summoned', sub: 'special', ctrl: duCtrl(p), kid: c.kid };
@@ -1077,6 +1084,29 @@ function duCondC(cl0) {
 }
 function duCondC1(cl) {
   let m;
+  if ((m = cl.match(/^([가-힣]+족) 이외일 경우$/))) { const rc = m[1]; return (src) => { const h = duHostOf(src); return !!h && (duRow(h.kid) || {}).race !== rc; }; }
+  if ((m = cl.match(/^(".+?" 몬스터) 이외일 경우$/))) { const pr = duPred(m[1]); return (src) => { const h = duHostOf(src); return !!h && !pr(h); }; }
+  if ((m = cl.match(/^이 카드(?:는|의) 공격력이 (\d+) (이하|이상)일 경우$/))) { const n = +m[1], le = m[2] === '이하'; return (src) => le ? duRaw(src, 'atk') <= n : duRaw(src, 'atk') >= n; }
+  if ((m = cl.match(/^자신(?:의)? LP가 상대(?:의 LP)? (이하|이상)일 경우$/))) { const le = m[1] === '이하'; return (src, p) => le ? DU.p[p].lp <= DU.p[duOther(p)].lp : DU.p[p].lp >= DU.p[duOther(p)].lp; }
+  if ((m = cl.match(/^자신의 (제외 상태인|묘지의) (.+?)(?:이|가) (\d+)종류 이상(?:일 경우| 존재하는 한| 존재할 경우)$/)) || (m = (() => { const y = cl.match(/^자신 묘지에 "([^"]+)"(?:를|을) 포함하는 (.+?)(?:이|가) (\d+)종류 이상 존재할 경우$/); return y ? [y[0], '묘지의', y[2], y[3], y[1]] : null; })())) {
+    const z = /제외/.test(m[1]) ? 'ban' : 'gy', ph = m[2], n = +m[3], must = m[4], pr = duPred(ph), ct = /함정/.test(ph) ? 'trap' : /마법/.test(ph) ? 'spell' : /몬스터/.test(ph) ? 'monster' : null;
+    return (src, p) => { const names = new Set(DU.p[p][z].filter(c => c.kid && (!ct || (duRow(c.kid) || {}).ct === ct) && pr(c)).map(duName)); return names.size >= n && (!must || names.has(must)); };
+  }
+  if (/^이 턴에 카드가 제외되어 있을 경우$/.test(cl)) return () => (DU.tb || 0) > 0;
+  if (/^이 카드를 지속 함정 카드로 취급할 경우$/.test(cl)) return (src) => (duFind(src.id) || {}).z === 'st';
+  if ((m = cl.match(/^이 카드[가는] "([^"]+)" 또는 그 카드명이 쓰여진 몬스터에 장착되어 있는 한$/))) { const n = m[1]; return (src) => { const h = duHostOf(src); return !!h && (duNames(h).includes(n) || ((duRow(h.kid) || {}).text || '').includes('"' + n + '"')); }; }
+  if ((m = cl.match(/^필드의 엑시즈 소재가 (\d+)개 이상일 경우$/))) { const n = +m[1]; return () => duAll().reduce((a, x) => a + (duOnField(x.z) ? (x.c.mats || []).length : 0), 0) >= n; }
+  if ((m = cl.match(/^(.+?)(?:이|가) 제외되어 있는 한$/))) { const pr = duPred(m[1]), mon = /몬스터/.test(m[1]); return () => DU.p.some(P => P.ban.some(c => c.kid && c.face !== 'down' && (!mon || (duRow(c.kid) || {}).ct === 'monster') && pr(c))); }
+  if (/^자신 턴 동안$/.test(cl)) return (src, p) => DU.turn === p;
+  if (/^상대 턴 동안$/.test(cl)) return (src, p) => DU.turn !== p;
+  if (/^장착 몬스터는 자신 몬스터 존에 존재하는 한$/.test(cl)) return (src, p) => { const h = duHostOf(src); return !!h && h.ctrl === p; };
+  if (/^이 카드의 [\u2460-\u2473]의 효과의 대상 몬스터가 필드에 존재하고 있는 한$/.test(cl)) return (src) => (src.tgt || []).some(id => { const f = duFind(id); return !!f && duOnField(f.z); });
+  if ((m = cl.match(/^(.*?)몬스터를 릴리스하여 (?:앞면 표시로 )?어드밴스 소환에 성공했을 경우$/))) { const pr = duPred(m[1] + '몬스터'); return (src) => !!src.adv && (src.trib || []).some(k => pr({ id: -1, kid: k })); }
+  if ((m = cl.match(/^이 카드가 (.+?)몬스터를 소재로서 링크 소환되어 있을 경우$/))) { const lm = m[1].match(/레벨 (\d+) 이상/), pr = duPred(m[1].replace(/레벨 \d+ 이상의?/, '') + '몬스터'); return (src) => src.sum === 'link' && (src.matK || []).some(y => (!lm || y.lv >= +lm[1]) && pr({ id: -1, kid: y.kid })); }
+  if ((m = cl.match(/^자신 필드에 "([^"]+)" 몬스터 또는 장착 카드 취급의 "[^"]+" 몬스터가 존재하는 한$/))) { const n = m[1]; return (src, p) => duAll().some(x => duOnField(x.z) && x.c.ctrl === p && x.c.face !== 'down' && x.c.kid && x.c.id !== src.id && (duRow(x.c.kid) || {}).ct === 'monster' && duNames(x.c).some(y => y.includes(n)) && (x.z === 'mz' || x.z === 'emz' || !!x.c.eq)); }
+  if (/^원래의 종족 \/ 속성이 같고 카드명이 다른 몬스터가 자신 묘지에 (\d+)장 이상 존재하는 한$/.test(cl)) { const n = +cl.match(/(\d+)장/)[1]; return (src, p) => { const g = {}; DU.p[p].gy.forEach(c => { const r = c.kid && duRow(c.kid); if (!r || r.ct !== 'monster') return; const k = r.race + '/' + r.attr; (g[k] = g[k] || new Set()).add(r.name); }); return Object.values(g).some(x => x.size >= n); }; }
+  if (/^상대의 필드 \/ 묘지의 몬스터와 원래의 카드명이 같은 몬스터가 자신의 필드 \/ 묘지 중 어느 쪽에도 존재하지 않을 경우$/.test(cl)) return (src, p) => { const nm = (q) => new Set(duMons(q).map(x => x.c).concat(DU.p[q].gy).filter(c => c.kid && (duRow(c.kid) || {}).ct === 'monster').map(c => duRow(c.kid).name)); const a = nm(p), b = nm(duOther(p)); return ![...a].some(x => b.has(x)); };
+  if ((m = cl.match(/^이 카드[가는] (.*?)장착 마법 카드를 장착하고 있(?:는 한|을 경우)$/))) { const pr = duPred(m[1].replace(/"([^"]+)"/, '"$1" 카드')); return (src) => duAll().some(x => duOnField(x.z) && x.c.eq === src.id && x.c.kid && pr(x.c)); }
   if ((m = cl.match(/^자신(?:의)? 패가 (\d+)장 ?(일|이하일|이상일) 경우$/))) { const n = +m[1], k = m[2]; return (src, p) => { const h = DU.p[p].hand.length; return k === '일' ? h === n : k === '이하일' ? h <= n : h >= n; }; }
   if (/^자신(?:의)? 패가 존재할 경우$/.test(cl)) return (src, p) => DU.p[p].hand.length > 0;
   if ((m = cl.match(/^자신(?:의)? LP가 상대보다 (많|적|높|낮)을 경우$/))) { const more = /많|높/.test(m[1]); return (src, p) => more ? DU.p[p].lp > DU.p[duOther(p)].lp : DU.p[p].lp < DU.p[duOther(p)].lp; }
@@ -1117,7 +1147,8 @@ function duCondC1(cl) {
   if ((m = cl.match(/^(?:이 카드가 )?(.*?)몬스터(?:와|과) 전투를 실행(?:할 경우|하는 경우|하는 데미지 계산시에만|하는 데미지 스텝 동안)$/)) || (m = cl.match(/^이 카드가 (.*?)(?:몬스터)?(?:에|를)? ?전투를 실행(?:할 경우|하는 데미지 계산시에만)$/))) { const ph = (m[1] || '').replace(/상대|이 카드가/g, ' '), pr = duPred(ph); return (src) => { const b = duBattleOf(src); return !!b && !!b.other && (!pr.n || pr(b.other)); }; }
   if ((m = cl.match(/^(?:이 카드가 )?(.*?)(?:몬스터)?(?:에|를)? ?공격(?:할 경우|하는 경우|하는 데미지 스텝 동안|하는 데미지 계산시에만)$/))) { const ph = (m[1] || '').replace(/상대|이 카드가/g, ' '), pr = duPred(ph); return (src) => { const b = duBattleOf(src); return !!b && b.atk && (!pr.n || (!!b.other && pr(b.other))); }; }
   // 존재 여부
-  const ex = cl.match(/^(.*?)에 (.+?)(?:이|가) (?:(\d+)장 이상 )?(?:앞면 표시로 )?존재(하는 한|할 경우|하지 않는 한|하지 않을 경우|하고 있는 한)$/) || (() => { const y = cl.match(/^(.+?)(?:이|가) (.*?)에 (?:앞면 표시로 )?존재(하는 한|할 경우|하지 않는 한|하지 않을 경우)$/); return y ? [y[0], y[2], y[1], null, y[3]] : null; })();
+  const exact = /(?:이|가) \d+장 존재/.test(cl);
+  const ex = cl.match(/^(.*?)에 (.+?)(?:이|가) (?:(\d+)장(?: 이상)? )?(?:앞면 표시로 )?존재(하는 한|할 경우|하지 않는 한|하지 않을 경우|하고 있는 한)$/) || (() => { const y = cl.match(/^(.+?)(?:이|가) (.*?)에 (?:앞면 표시로 )?존재(하는 한|할 경우|하지 않는 한|하지 않을 경우)$/); return y ? [y[0], y[2], y[1], null, y[3]] : null; })();
   if (ex) {
     const loc = ex[1], ph = ex[2], n = +(ex[3] || 1), neg = /하지/.test(ex[4]);
     if (/뿐|또는|같은|원래|이 턴|세로열|링크 앞|효과로/.test(ph + loc)) return null;
@@ -1142,7 +1173,7 @@ function duCondC1(cl) {
         if (cont && row.prop !== 'continuous') return false;
         return down || pr(x.c);
       }).length;
-      return (cnt >= n) !== neg;
+      return (exact ? cnt === n : cnt >= n) !== neg;
     };
   }
   // 장소가 적히지 않은 「X가 존재하는 한」은 필드로 본다
@@ -1152,13 +1183,17 @@ function duCondC1(cl) {
 }
 function duCondCompile(specs) {
   for (const sp of specs) {
-    if (sp.type === 'lock' || !sp.manual || sp.dyn || sp.acc || /마다|만큼|수치|합계|그 경우|이 효과로/.test(sp.text)) continue;
-    const cls = sp.text.split(/[,、]\s*/).filter(c => /(경우|하는 한|있는 한|않는 한|인 한|동안|시에만)$/.test(c.trim()));
+    if (/이 카드를 지속 함정 카드로 취급할 경우/.test(sp.text)) sp.asTrap = true;
+    if (sp.type === 'lock' || !sp.manual || sp.acc || sp.after || sp.matGrant || sp.sumGrant || (sp.dyn && !sp.valFn) || /마다|그 경우/.test(sp.text)) continue;
+    const cls = sp.text.split(/[,、]\s*/).filter(c => /(경우|하는 한|있는 한|않는 한|인 한|동안|시에만)$/.test(c.trim()) && !/수비 표시 몬스터를 공격했을 경우$/.test(c.trim()));
+    // 「싱크로 소환한 이 카드는 …」처럼 조건 절 밖에 적힌 소환 방법 한정
+    const how = sp.text.match(/(통상|일반|어드밴스|특수|융합|싱크로|엑시즈|링크|의식|펜듈럼) 소환(?:한|된) 이 카드(?:는|의|가)/);
+    if (how && !cls.some(c => c.includes(how[0]))) { cls.push(how[1] + ' 소환한 이 카드가 몬스터 존에 존재하는 한'); }
     if (!cls.length) continue;
     // 「A일 경우, 또는 B일 경우」는 둘 중 하나만 맞으면 된다
     const groups = []; let bad = false;
     for (const c of cls) { const or = /^또는\s*/.test(c.trim()), f = duCondC(c.trim().replace(/^또는\s*/, '')); if (!f) { bad = true; break; } if (or && groups.length) groups[groups.length - 1].push(f); else groups.push([f]); }
-    if (bad || groups.filter((g, i) => !/^이 카드[는가]\s*(?:몬스터 존|필드(?: 위)?|마법 & 함정 존|필드 존)에/.test(cls[i].trim())).length > 1) continue;
+    if (bad || groups.filter((g, i) => !/이 카드[는가]\s*(?:몬스터 존|필드(?: 위)?|마법 & 함정 존|필드 존)에/.test(cls[i].trim())).length > 2) continue;
     sp.cfn = (src, p) => groups.every(g => g.some(f => f(src, p))); sp.manual = false; sp.auto = cls.join(', ');
   }
 }
@@ -1236,6 +1271,87 @@ function duPayCosts(costs, p, self, title, done) {
   step(0);
 }
 
+// ---------- 개별 문구 처리 ----------
+// 일반 규칙으로 읽지 못하는 지속 효과 문장을 문장 형태별로 처리한다
+const duRaw = (c, k) => { const m = (c.mod && c.mod[k]) || {}; return (m.tset != null ? m.tset : m.set != null ? m.set : duBase(c, k)) + (m.d || 0) + (m.t || 0); };
+const duBtl = (meId) => { const b = DU.battle; if (!b || (b.a !== meId && b.d !== meId)) return null; const f = duFind(b.a === meId ? b.d : b.a); return { atk: b.a === meId, foe: f && (f.z === 'mz' || f.z === 'emz') ? f.c : null, direct: !b.d }; };
+const duHostOf = (src) => { const h = src.eq ? duFind(src.eq) : null; return h && (h.z === 'mz' || h.z === 'emz') ? h.c : null; };
+const duFaceMons = (p) => duMons(p).map(x => x.c).filter(c => c.face !== 'down');
+const DU_FIX = [
+  // 발동한 효과의 일부라서 지속 효과가 아닌 문장
+  [/^이 카드를 발동한 메인 페이즈|다음 자신 스탠바이 페이즈까지|^●대상 몬스터의 레벨 이하|^이 턴에, 그 앞면 표시|배틀 페이즈 종료시까지|^추가로 그 몬스터가|^이 효과를 발동할 경우, 이 턴에 이 카드는 공격할 수 없다/, () => 'drop'],
+  [/^이 효과로 장착 카드 취급이 되어있을 때만/, (sp) => { sp.manual = false; sp.auto = '장착 카드 취급일 때'; }],
+  [/^이 효과로 몬스터를 장착하고 있을 경우/, (sp) => { sp.manual = false; sp.auto = '몬스터를 장착하고 있을 때'; sp.cfn = (src) => duAll().some(x => duOnField(x.z) && x.c.eq === src.id); }],
+  // 툰: 상대 필드에 툰 몬스터가 있으면 툰 몬스터만 공격할 수 있다
+  [/^존재할 경우, (.+?)밖에 공격 대상으로 선택할 수 없다/, (sp, m) => { const pr = duPred(m[1]); Object.assign(sp, { key: 'atkOnly', ko: `${m[1]}만 공격할 수 있음`, scope: 'self', manual: false, auto: `상대 필드에 ${m[1]}가 존재할 경우`, ph: m[1], cfn: (src, p) => duFaceMons(duOther(p)).some(pr) }); }],
+  [/^자신 배틀 페이즈에 공격 가능한 "([^"]+)"(?:이|가) 존재할 경우, "[^"]+" 이외의 자신 몬스터는 공격할 수 없다/, (sp, m) => { const n = m[1]; Object.assign(sp, { key: 'noATK', manual: false, auto: m[0].split(',')[0], tgFn: (src, p) => DU.turn === p && DU.phase === 'battle' && duFaceMons(p).some(c => duNames(c).includes(n) && c.pos === 'atk' && !DU.atkd[c.id]) ? duFaceMons(p).filter(c => !duNames(c).includes(n)) : [] }); }],
+  // 전투 상대에게 걸리는 수치 변동
+  [/^(?:"([^"]+)"(?:를|을) 소재로서 융합 소환한 )?이 카드와 전투를 실행하는 (상대 |융합 )?몬스터의 공격력(\s*\/\s*수비력)?은,?\s*(?:그 )?데미지 (?:계산시에만|스텝 동안) (?:(0) ?이 된다|절반이 된다)/, (sp, m) => {
+    Object.assign(sp, { type: 'stat', op: m[4] ? 'set' : 'mul', n: m[4] ? 0 : 0.5, ks: m[3] ? ['atk', 'def'] : ['atk'], manual: false, dyn: false, auto: '이 카드와 전투를 실행하는 동안', tgFn: (src) => { const b = duBtl(src.id); if (!b || !b.foe) return []; if (m[2] && m[2].trim() === '융합' && !duTypes(b.foe).includes('융합')) return []; if (m[1] && !(src.sum === 'fusion' && (src.matK || []).some(y => duNames({ id: -1, kid: y.kid }).includes(m[1])))) return []; return [b.foe]; } }); }],
+  [/^장착 몬스터와 전투를 실행하는 상대 몬스터의 공격력은, 그 데미지 계산시에만 장착 몬스터의 레벨 × (\d+)/, (sp, m) => { Object.assign(sp, { op: 'add', ks: ['atk'], manual: false, dyn: false, auto: '장착 몬스터와 전투를 실행하는 동안', tgFn: (src) => { const h = duHostOf(src), b = h && duBtl(h.id); return b && b.foe ? [b.foe] : []; }, valFn: (c, src) => -(+m[1]) * duLv(duHostOf(src)) }); }],
+  [/^상대 몬스터가 자신 필드(?: 위)?에 존재하는 (.+?) 몬스터와 전투할 경우, 상대 몬스터의 공격력과 수비력은 데미지 계산시에만 (\d+)/, (sp, m) => { const pr = duPred(m[1] + ' 몬스터'); Object.assign(sp, { op: 'add', ks: ['atk', 'def'], manual: false, dyn: false, auto: m[0].split(',')[0], tgFn: (src, p) => { const b = DU.battle; if (!b || !b.d) return []; const x = duFind(b.a), y = duFind(b.d); if (!x || !y) return []; const mine = x.c.ctrl === p ? x.c : y.c, foe = x.c.ctrl === p ? y.c : x.c; return mine.ctrl === p && foe.ctrl !== p && pr(mine) ? [foe] : []; }, valFn: () => -(+m[2]) }); }],
+  [/^(.+?) 몬스터를 공격할 때, 공격 몬스터의 공격력은 (\d+) (?:포인트 )?내린다/, (sp, m) => { const pr = duPred(m[1] + ' 몬스터'); Object.assign(sp, { op: 'add', ks: ['atk'], manual: false, dyn: false, auto: m[0].split(',')[0], tgFn: () => { const b = DU.battle; if (!b || !b.d) return []; const x = duFind(b.a), y = duFind(b.d); return x && y && pr(y.c) ? [x.c] : []; }, valFn: () => -(+m[2]) }); }],
+  [/^(.+?) 몬스터가 공격할 때, 공격 몬스터의 공격력이 공격 대상 몬스터의 공격력보다도? 낮은 경우, 공격 몬스터의 공격력은 데미지 계산시에만 (\d+)/, (sp, m) => { const pr = duPred(m[1] + ' 몬스터'); Object.assign(sp, { op: 'add', ks: ['atk'], manual: false, dyn: false, auto: '공격력이 더 낮은 채로 공격할 때', tgFn: () => { const b = DU.battle; if (!b || !b.d) return []; const x = duFind(b.a), y = duFind(b.d); return x && y && pr(x.c) && duRaw(x.c, 'atk') < duRaw(y.c, 'atk') ? [x.c] : []; }, valFn: () => +m[2] }); }],
+  [/^이 카드가 (.+?) 몬스터와 전투를 실행하는 데미지 계산시에만 이 카드의 공격력은 (\d+) 올린다/, (sp, m) => { const pr = duPred(m[1] + ' 몬스터'); Object.assign(sp, { op: 'add', ks: ['atk'], scope: 'self', manual: false, dyn: false, auto: m[1] + ' 몬스터와 전투를 실행하는 동안', tgFn: (src) => { const b = duBtl(src.id); return b && b.foe && pr(b.foe) ? [src] : []; }, valFn: () => +m[2] }); }],
+  [/^자신의 패가 상대보다 적을 경우, 자신의 (.+?) 몬스터의 공격력은 상대 몬스터에 공격하는 데미지 계산시에만, 서로의 패의 수의 차 × (\d+) 올린다/, (sp, m) => { const pr = duPred(m[1] + ' 몬스터'); Object.assign(sp, { op: 'add', ks: ['atk'], manual: false, dyn: false, auto: '패가 상대보다 적고, 상대 몬스터에 공격할 때', tgFn: (src, p) => { const b = DU.battle; if (!b || !b.d || DU.p[p].hand.length >= DU.p[duOther(p)].hand.length) return []; const x = duFind(b.a); return x && x.c.ctrl === p && pr(x.c) ? [x.c] : []; }, valFn: (c, src, p) => (+m[2]) * Math.abs(DU.p[0].hand.length - DU.p[1].hand.length) }); }],
+  [/^이 카드가 전투를 실행하는 데미지 스텝 동안, 이 카드의 공격력은, 이 턴에 턴 플레이어가 공격 선언한 횟수 × (\d+) 올린다/, (sp, m) => { Object.assign(sp, { op: 'add', ks: ['atk'], manual: false, dyn: false, auto: '이 카드가 전투를 실행하는 동안', tgFn: (src) => duBtl(src.id) ? [src] : [], valFn: () => (+m[1]) * (DU.atkN || 0) }); }],
+  [/^그 경우, 이 카드의 공격력은 (?:그 )?데미지 계산시에만 절반이 된다/, (sp) => { Object.assign(sp, { op: 'mul', n: 0.5, ks: ['atk'], manual: false, dyn: false, auto: '이 카드가 직접 공격할 때', tgFn: (src) => { const b = duBtl(src.id); return b && b.atk && b.direct && duMons(duOther(src.ctrl)).length ? [src] : []; } }); }],
+  // 전투 뒤에 남는 변화
+  [/^장착 몬스터가 몬스터를 공격했을 경우, 데미지 계산 후에 공격 대상 몬스터의 공격력\/수비력은 (\d+) 포인트 내린다/, (sp, m) => { sp.after = { who: 'host', needAtk: true, op: 'add', ks: ['atk', 'def'], n: -(+m[1]) }; }],
+  [/^이 카드가 공격을 실행한 데미지 계산 후, 이 카드와 전투를 실행한 몬스터는 공격력이 0 ?이 되고/, (sp) => { sp.after = { who: 'src', needAtk: true, op: 'set', ks: ['atk'], n: 0 }; }],
+  [/^(?:또한, )?이 카드가 몬스터와 전투를 실행한 데미지 스텝 종료시, 그 몬스터의 공격력은 0 ?이 되고/, (sp) => { sp.after = { who: 'src', needAtk: false, op: 'set', ks: ['atk'], n: 0 }; }],
+  // 소재로 쓰였을 때 · 소환했을 때 부여
+  [/^이 카드를 싱크로 소재로서 (.+?)(?:을|를) 싱크로 소환했을 경우, 그 (?:싱크로 )?몬스터는 /, (sp, m) => { sp.matGrant = { pred: duPred(/^"[^"]+"$/.test(m[1].trim()) ? m[1] : m[1].replace(/싱크로 몬스터/, '몬스터')) }; }],
+  [/^이 카드가 (융합|싱크로|엑시즈|링크) 소환에 성공했을 경우, 이 카드는 다음 자신 턴의 종료시까지/, (sp, m) => { sp.sumGrant = { kind: { '융합': 'fusion', '싱크로': 'synchro', '엑시즈': 'xyz', '링크': 'link' }[m[1]], until: 'next' }; }],
+  // 개별 카드
+  [/^자신의 묘지에 존재하는 몬스터의 원래 종족이 1종류뿐일 경우, 자신 필드(?: 위)?에 앞면 표시로 존재하는 그 종족의 몬스터 공격력은 (\d+)/, (sp, m) => { Object.assign(sp, { op: 'add', ks: ['atk'], manual: false, auto: '묘지의 몬스터가 1종족뿐일 때', tgFn: (src, p) => { const rs = [...new Set(DU.p[p].gy.filter(c => c.kid && (duRow(c.kid) || {}).ct === 'monster').map(c => duRow(c.kid).race))]; return rs.length === 1 ? duFaceMons(p).filter(c => (duRow(c.kid) || {}).race === rs[0]) : []; }, valFn: () => +m[1] }); }],
+  [/^자신 필드(?: 위)?에 몬스터가 앞면 공격 표시로 2장 이상 존재할 경우, 상대는 공격력이 가장 낮은 몬스터를 공격 대상으로 선택할 수 없다/, (sp) => { Object.assign(sp, { key: 'noAT', manual: false, auto: '앞면 공격 표시 몬스터가 2장 이상일 때', tgFn: (src, p) => { const a = duFaceMons(p).filter(c => c.pos === 'atk'); if (a.length < 2) return []; const lo = Math.min(...a.map(c => duRaw(c, 'atk'))); return a.filter(c => duRaw(c, 'atk') === lo); } }); }],
+  [/^이 카드가 몬스터 존에 존재하는 한, (.+?카운터)가 놓여 있는 몬스터의 공격력 \/ 수비력은, 그 수 × (\d+) 내린다/, (sp, m) => { Object.assign(sp, { op: 'add', ks: ['atk', 'def'], manual: false, dyn: false, auto: '카운터가 놓인 몬스터', tgFn: () => duAll().filter(x => (x.z === 'mz' || x.z === 'emz') && x.c.face !== 'down' && (x.c.ctr || 0) > 0).map(x => x.c), valFn: (c) => -(+m[2]) * (c.ctr || 0) }); }],
+  [/카운터가 (\d+)개가 되었을 때에, 이 카드의 공격력 \/ 수비력은 (\d+) ?이 된다/, (sp, m) => { Object.assign(sp, { op: 'set', n: +m[2], ks: ['atk', 'def'], scope: 'self', manual: false, dyn: false, auto: `카운터 ${m[1]}개`, cfn: (src) => (src.ctr || 0) >= +m[1] }); }],
+  [/^자신의 펜듈럼 존에 카드가 2장 존재하고, 그 펜듈럼 스케일이 같을 경우, 이 카드의 공격력 \/ 수비력은 그 펜듈럼 스케일 × (\d+) 올리고, 이 카드는 직접 공격할 수 있다/, (sp, m) => { const cf = (src, p) => { const z = duPZ(p); return z.length === 2 && duScale(z[0]) === duScale(z[1]); }; Object.assign(sp, { manual: false, dyn: false, auto: '펜듈럼 스케일이 같을 때', cfn: cf }); if (sp.type === 'stat') { sp.op = 'add'; sp.valFn = (c, src, p) => (+m[1]) * duScale(duPZ(p)[0]); } }],
+  [/^자신의 펜듈럼 존에 짝수의 펜듈럼 스케일이 존재하는 한, 자신 필드의 (.+?) 몬스터의 공격력은 자신의 펜듈럼 스케일 × (\d+) 올린다/, (sp, m) => { const pr = duPred(m[1] + ' 몬스터'); Object.assign(sp, { op: 'add', ks: ['atk'], manual: false, dyn: false, auto: '펜듈럼 존에 짝수 스케일', cfn: (src, p) => duPZ(p).some(c => duScale(c) % 2 === 0), tgFn: (src, p) => duFaceMons(p).filter(pr), valFn: (c) => (+m[2]) * (duScale(c) || 0) }); }],
+  [/^이 카드의 공격력은, 이 카드의 링크 앞의 (.+?) 몬스터의 레벨의 합계 × (\d+) 올린다/, (sp, m) => { const pr = duPred(m[1] + ' 몬스터'); Object.assign(sp, { op: 'add', ks: ['atk'], scope: 'self', manual: false, dyn: false, auto: '링크 앞 몬스터의 레벨 합계', tgFn: (src) => [src], valFn: (c, src) => (+m[2]) * duLinkTargets(src).filter(y => y.face !== 'down' && duHasLv(y) && pr(y)).reduce((a, y) => a + duBase(y, 'lv') + ((y.mod && y.mod.lv && y.mod.lv.d) || 0), 0) }); }],
+  [/^자신의 필드 존에 카드가 존재할 경우, 장착 몬스터는 공격력을 원래 수비력만큼 올리고/, (sp, m, specs) => { const cf = (src, p) => !!DU.p[p].fz; Object.assign(sp, { manual: false, auto: '자신의 필드 존에 카드가 존재할 때', cfn: cf }); if (!specs.some(x => x.fav)) specs.push({ type: 'stat', fav: true, op: 'add', ks: ['atk'], sign: 1, n: 0, scope: 'equip', whose: 'both', manual: false, auto: sp.auto, cfn: cf, valFn: (c) => duBase(c, 'def'), text: sp.text, label: sp.label }); }],
+  [/^이 카드가 장착 카드를 장착하고 있지 않을 경우, 이 카드의 전투로 발생하는 자신에게로의 전투 데미지는 0 ?이 되고, 장착하고 있을 경우, 이 카드는 전투로는 파괴되지 않으며, 이 카드의 전투로 발생하는 자신에게로의 전투 데미지는 대신에 상대가 받는다/, (sp, m, specs) => {
+    const has = (src) => duAll().some(x => duOnField(x.z) && x.c.eq === src.id);
+    Object.assign(sp, { key: 'noBDmg', ko: '이 카드의 전투로 받는 전투 데미지 0', scope: 'self', manual: false, auto: '장착 카드를 장착하고 있지 않을 때', cfn: (src) => !has(src) });
+    if (!specs.some(x => x.mik)) for (const [key, ko] of [['noBD', '전투로 파괴되지 않음'], ['reflect', '받을 전투 데미지를 상대가 대신 받음']]) specs.push({ type: 'prop', mik: true, key, ko, scope: 'self', whose: 'both', manual: false, auto: '장착 카드를 장착하고 있을 때', cfn: has, text: sp.text, label: sp.label });
+  }],
+  [/^이 효과로 발동한 카드가 필드 존에 존재하는 한, 서로 필드 존의 카드를 효과의 대상으로 할 수 없다/, (sp) => { Object.assign(sp, { manual: false, auto: '필드 존에 다른 카드가 있을 때', anyZone: true, tgFn: (src) => DU.p.map(P => P.fz).filter(c => c && c.id !== src.id).length ? DU.p.map(P => P.fz).filter(Boolean) : [] }); }],
+  [/^이 카드의 [①-⑳]의 효과로 특수 소환한 몬스터는 공격 표시일 경우, 전투로는 파괴되지 않는다/, (sp) => { Object.assign(sp, { manual: false, auto: '이 카드의 효과로 특수 소환한 공격 표시 몬스터', tgFn: (src) => duAll().filter(x => (x.z === 'mz' || x.z === 'emz') && x.c.by === src.id && x.c.pos === 'atk' && x.c.face !== 'down').map(x => x.c) }); }],
+  [/그 몬스터의 레벨은 (\d+)개 올라가고, 공격력 \/ 수비력은 (\d+) 올린다/, (sp) => { Object.assign(sp, { manual: false, dyn: false, auto: '이 카드의 대상 몬스터', tgFn: (src) => (src.tgt || []).map(duFind).filter(x => x && (x.z === 'mz' || x.z === 'emz')).map(x => x.c) }); }],
+  [/^자신 필드(?: 위)?에 몬스터가 (\d+)장 이상 존재하고 모두 수비 표시일 경우, 선택한 몬스터의 수비력은 (\d+)/, (sp, m) => { Object.assign(sp, { op: 'add', ks: ['def'], manual: false, auto: m[0].split(',')[0], cfn: (src, p) => { const a = duMons(p).map(x => x.c); return a.length >= +m[1] && a.every(c => c.pos === 'def'); }, tgFn: (src) => (src.tgt || []).map(duFind).filter(x => x && (x.z === 'mz' || x.z === 'emz')).map(x => x.c), valFn: () => +m[2] }); }]
+];
+function duSpecFix(specs) {
+  for (let i = specs.length - 1; i >= 0; i--) {
+    const sp = specs[i]; if (sp.type === 'lock' || sp.acc || sp.fav || sp.mik) continue;
+    for (const [re, fn] of DU_FIX) { const m = sp.text.match(re); if (!m) continue; if (fn(sp, m, specs) === 'drop') specs.splice(i, 1); break; }
+  }
+}
+// 전투가 끝난 뒤 남는 수치 변화
+function duAfterBattle(aId, dId) {
+  if (!dId) return;
+  for (const x of duAll()) {
+    if (!duOnField(x.z) || x.c.face === 'down' || x.c.neg || !x.c.kid) continue;
+    const src = x.c;
+    duContSpecs(src).forEach((sp, idx) => {
+      const A = sp.after; if (!A || (src.auraOn && src.auraOn[idx] === false)) return;
+      const me = A.who === 'host' ? duHostOf(src) : ((x.z === 'mz' || x.z === 'emz') ? src : null); if (!me || (me.id !== aId && me.id !== dId)) return;
+      if (A.needAtk && me.id !== aId) return;
+      const f = duFind(me.id === aId ? dId : aId); if (!f || !(f.z === 'mz' || f.z === 'emz')) return;
+      A.ks.forEach(k => duMod(f.c, k, A.op === 'add' ? A.n : null, A.op === 'set' ? A.n : null, false));
+      duMsg('info', `「${duName(src)}」의 효과: ${sp.text}`);
+    });
+  }
+}
+// 소재로 쓰인 카드 · 소환된 카드의 효과로 붙는 내성
+function duGrantOnSummon(c, kind, mats, p) {
+  const give = (sp, srcName, exp) => { const tmp = []; duPropSpecs(sp.text.replace(/^.*?(?:그 (?:싱크로 )?몬스터는|이 카드는 다음 자신 턴의 종료시까지)\s*/, '이 카드는 '), { label: sp.label }, tmp); tmp.forEach(t => (c.grant = c.grant || []).push({ key: t.key, ko: t.ko, src: srcName, oppOnly: t.oppOnly, kinds: t.kinds, other: t.other, exp, text: sp.text })); if (tmp.length) duMsg('info', `「${srcName}」의 효과로 「${duName(c)}」에 적용: ${tmp.map(t => t.ko).join(' · ')}`); };
+  if (kind === 'synchro') for (const m of mats) { if (!m.kid) continue; const seen = new Set(); duContSpecs(m).forEach(sp => { if (sp.matGrant && !seen.has(sp.text) && sp.matGrant.pred(c)) { seen.add(sp.text); give(sp, duName(m), null); } }); }
+  const seen2 = new Set();
+  duContSpecs(c).forEach(sp => { if (sp.sumGrant && sp.sumGrant.kind === kind && !seen2.has(sp.text)) { seen2.add(sp.text); give(sp, duName(c), DU.turn === p ? DU.turnNo + 2 : DU.turnNo + 1); } });
+}
+
 // ---------- 조건 문구 → 카드 판별 ----------
 // 「전사족 몬스터」「레벨 4 이하의 "X" 몬스터」「튜너 이외의 몬스터」 같은 문구를 카드 판별 함수로 바꾼다
 const DU_TYPEW = ['일반', '효과', '융합', '싱크로', '엑시즈', '링크', '의식', '펜듈럼', '툰', '스피릿', '유니온', '듀얼', '리버스'];
@@ -1303,7 +1419,7 @@ function duTiming(mid0) {
   const fns = [];
   let mid = mid0.replace(/(?:(자신|상대)(?:의)? 턴 동안(?:에)?)|(?:(자신|상대|서로의)?\s*(배틀|메인) 페이즈(?: (1|2))?(?: 및 (?:배틀|메인) 페이즈(?: [12])?)? 동안(?:에만|에)?)|(?:(?:자신의 공격력보다 높은 공격력을 가지는 |상대 )?(?:몬스터(?:에|와|과))?\s*(공격하는|전투를 실행하는)?\s*(?:그 )?데미지 (?:계산시에만|스텝 동안(?:에만)?))/g, (x, t, w, ph, n, bt) => {
     if (t) fns.push((src, p) => (t === '자신') === (DU.turn === p));
-    else if (ph) fns.push((src, p) => (/및/.test(x) ? (DU.phase === 'battle' || duMain()) : ph === '배틀' ? DU.phase === 'battle' : (n ? DU.phase === 'main' + n : duMain())) && (w === '자신' ? DU.turn === p : w === '상대' ? DU.turn !== p : true));
+    else if (ph) fns.push((src, p) => (/및/.test(x) ? [...x.matchAll(/(배틀|메인) 페이즈(?: (1|2))?/g)].some(y => y[1] === '배틀' ? DU.phase === 'battle' : (y[2] ? DU.phase === 'main' + y[2] : duMain())) : ph === '배틀' ? DU.phase === 'battle' : (n ? DU.phase === 'main' + n : duMain())) && (w === '자신' ? DU.turn === p : w === '상대' ? DU.turn !== p : true));
     else { const atk = bt === '공격하는', vs = /몬스터(?:에|와|과)/.test(x); fns.push((src, p, c) => { const b = DU.battle; return !!b && (b.a === c.id || b.d === c.id) && (!atk || b.a === c.id) && (!vs || !!b.d); }); }
     return ' ';
   }).replace(/^[\s,、]+|[\s,、]+$/g, '');
@@ -1314,6 +1430,8 @@ function duTiming(mid0) {
 function duAccOf(s) {
   let m;
   if ((m = s.match(/(상대|자신|자신 또는 상대|자신이나 상대|서로)(?:가|이)? ?(몬스터의 효과|효과 몬스터의 효과|마법 카드|함정 카드|카운터 함정 카드|마법 \/ 함정 카드|마법 · 함정 카드|카드의 효과|마법 \/ 함정 \/ 몬스터의 효과)(?:를|을) 발동할 때마다/))) return { ev: 'act', who: m[1] === '상대' ? 'opp' : m[1] === '자신' ? 'self' : 'both', kind: /카운터 함정/.test(m[2]) ? 'counter' : /마법 \/ 함정 \/ 몬스터|카드의 효과/.test(m[2]) ? 'any' : /마법 \/ 함정|마법 · 함정/.test(m[2]) ? 'st' : /몬스터/.test(m[2]) ? 'monster' : /마법/.test(m[2]) ? 'spell' : 'trap' };
+  if ((m = s.match(/(상대|자신|자신이나 상대|자신 또는 상대|서로)(?:가|이)? 효과를 발동할 때마다/))) return { ev: 'act', who: m[1] === '상대' ? 'opp' : m[1] === '자신' ? 'self' : 'both', kind: 'any' };
+  if (/몬스터가 공격 선언할 때마다/.test(s)) return { ev: 'attack' };
   if ((m = s.match(/(자신|상대|서로의)?(?:의)?\s*(?:턴의 )?(스탠바이|스텐바이|엔드) 페이즈마다/))) return { ev: 'phase', ph: m[2] === '엔드' ? 'end' : 'standby', who: m[1] === '자신' ? 'self' : m[1] === '상대' ? 'opp' : 'both' };
   return null;
 }
@@ -1326,7 +1444,7 @@ function duAccum(ev) {
     duContSpecs(src).forEach((sp, idx) => {
       const a = sp.acc; if (!a || a.ev !== ev.ev || (src.auraOn && src.auraOn[idx] === false)) return;
       if (a.ev === 'act') { if (ev.cid === src.id && a.who !== 'self') return; if (a.who === 'opp' ? ev.p === p : a.who === 'self' ? ev.p !== p : false) return; if (a.kind !== 'any' && !(a.kind === 'st' ? ev.ct !== 'monster' : a.kind === 'counter' ? ev.prop === 'counter' && ev.ct === 'trap' : a.kind === ev.ct)) return; }
-      else { if (a.ph !== ev.ph) return; if (a.who === 'self' ? DU.turn !== p : a.who === 'opp' ? DU.turn === p : false) return; }
+      else if (a.ev === 'phase') { if (a.ph !== ev.ph) return; if (a.who === 'self' ? DU.turn !== p : a.who === 'opp' ? DU.turn === p : false) return; }
       let tg = [];
       if (sp.scope === 'self') { if (x.z === 'mz' || x.z === 'emz') tg = [src]; }
       else if (sp.scope === 'equip') { const h = src.eq ? duFind(src.eq) : null; if (h && (h.z === 'mz' || h.z === 'emz')) tg = [h.c]; }
@@ -1356,7 +1474,7 @@ function duContSpecs(c) {
       }
       duPropSpecs(s, e, specs);
       // 공격력 · 수비력 · 레벨
-      const re = /(공격력\s*\/\s*수비력|공격력과 수비력|공격력|수비력|레벨)(?:은|는|이|을|를)?\s*([^.]*?)(\d+)\s*(?:포인트|개)?\s*(올린다|올리고|오르고|오른다|올라간다|내린다|내리고|내려간다|내려가고)/g;
+      const re = /(공격력\s*\/\s*수비력|공격력과 수비력|공격력|수비력|레벨)(?:은|는|이|을|를)?\s*([^.]*?)(\d+)\s*(?:포인트|개)?\s*(올린다|올리고|오르고|오른다|올라간다|올라가고|내린다|내리고|내려간다|내려가고)/g;
       let mm, subj = null, first = true;
       while ((mm = re.exec(s))) {
         if (first) { subj = s.slice(0, mm.index); first = false; }
@@ -1367,7 +1485,8 @@ function duContSpecs(c) {
         if (!scope) continue;
         const tmg = duTiming(mid), mid2 = tmg.mid, count = mid2 ? duCountFn(mid2) : null, acc = /마다/.test(s) ? duAccOf(s) : null;
         // 조건: 「이 카드가 ~ 존재하는 한」은 기본 조건. 턴 / 배틀 페이즈는 판정하고, 그 밖의 조건은 직접 켜고 끈다
-        let cs = (subj + ' ' + (count ? '' : mid2)).replace(/이 카드가 [^,、]*?존재하는 한[,、]?/g, ' ').replace(/(?:필드 위에 )?앞면 표시로 존재하는/g, ' ');
+        const tsj = duTiming(subj); if (tsj.tfn) tmg.tfn = tmg.tfn ? ((f1, f2) => (a, b, c) => f1(a, b, c) && f2(a, b, c))(tmg.tfn, tsj.tfn) : tsj.tfn;
+        let cs = ((tsj.tfn ? tsj.mid : subj) + ' ' + (count ? '' : mid2)).replace(/이 카드가 [^,、]*?존재하는 한[,、]?/g, ' ').replace(/(?:필드 위에 )?앞면 표시로 존재하는/g, ' ');
         let cond = null;
         if (/자신(?:의)? 턴(?: 동안|에는| 중| 한정)/.test(cs)) { cond = 'my'; cs = cs.replace(/자신(?:의)? 턴(?: 동안|에는| 중| 한정)/, ' '); }
         else if (/상대(?:의)? 턴(?: 동안|에는| 중| 한정)/.test(cs)) { cond = 'opp'; cs = cs.replace(/상대(?:의)? 턴(?: 동안|에는| 중| 한정)/, ' '); }
@@ -1382,6 +1501,7 @@ function duContSpecs(c) {
         while ((m2 = re2.exec(s))) {
           const sj = s.slice(0, m2.index), mid = m2[2].replace(/^[\s,、]+|[\s,、]+$/g, '').replace(/^각각$/, '');
           if (op === 'set' && /[×x]\s*$/.test(mid) === false && /배$/.test(mid)) continue;
+          if (op === 'set' && /올리|내리|데미지/.test(m2[2])) continue;
           const scope = /장착 몬스터|장착한 몬스터|장착하고 있는 몬스터|장착된 몬스터/.test(sj) ? 'equip' : /몬스터(?:의|는|도)?\s*$/.test(sj.replace(/[,、\s]+$/, '')) ? 'field' : /이 카드(?:의|는)?\s*[,、]?\s*$/.test(sj) ? 'self' : null;
           if (!scope) continue;
           const tm2 = duTiming(mid), midB = tm2.mid, count = op === 'set' && midB ? duCountFn(midB) : null;
@@ -1398,6 +1518,7 @@ function duContSpecs(c) {
     }
     for (let i = sp0; i < specs.length; i++) specs[i].pk = String(e.key || '').startsWith('P');
   }
+  duSpecFix(specs);
   duCondCompile(specs);
   duContCache.set(c.kid, { m, specs });
   return specs;
@@ -1412,15 +1533,18 @@ function duAuras() {
   const field = duAll().filter(x => duOnField(x.z));
   const mons = field.filter(x => (x.z === 'mz' || x.z === 'emz') && x.c.face !== 'down');
   const ent = (c) => { let a = map.get(c.id); if (!a) { a = { atk: 0, def: 0, lv: 0, set: {}, mul: {}, props: {}, list: [] }; map.set(c.id, a); } return a; };
+  // 소재 · 소환으로 부여된 내성
+  for (const x of field) (x.c.grant || []).forEach(g => { if (g.exp && DU.turnNo >= g.exp) return; const a = ent(x.c); (a.props[g.key] = a.props[g.key] || []).push({ src: g.src, ko: g.ko, oppOnly: g.oppOnly, kinds: g.kinds, other: g.other, ctrl: x.c.ctrl, text: g.text }); });
   for (const pass of ['prop', 'stat']) for (const x of field) {
     const src = x.c; if (src.face === 'down' || src.neg || !src.kid) continue;
     const p = src.ctrl, pend = duIsPend(src), inPZ = x.z === 'st' && !!src.pz, sct = (duRow(src.kid) || {}).ct;
-    if (x.z === 'st' && duIsMon(src) && !src.pz && !src.eq) continue;
+    const asTrapOnly = x.z === 'st' && duIsMon(src) && !src.pz && !src.eq;
     duContSpecs(src).forEach((sp, idx) => {
       if (pend && (inPZ !== !!sp.pk)) return;
       const on = src.auraOn && src.auraOn[idx];
       if ((sp.type === 'stat') !== (pass === 'stat')) return;
-      if (sp.acc) return;
+      if (sp.acc || sp.after || sp.matGrant || sp.sumGrant) return;
+      if ((asTrapOnly || sp.asTrap) && asTrapOnly !== !!sp.asTrap) return;
       if (sp.type === 'lock') { if (on !== false) (sp.who === 'both' ? [0, 1] : [sp.who === 'self' ? p : duOther(p)]).forEach(q => locks.push({ p: q, text: sp.text, src: duName(src), cont: true })); return; }
       if (sp.manual ? !on : on === false) return;
       if (sp.cfn && on !== true && !sp.cfn(src, p)) return;
@@ -1430,12 +1554,13 @@ function duAuras() {
       if (sp.scope === 'self') { if (x.z === 'mz' || x.z === 'emz') tg = [src]; }
       else if (sp.scope === 'equip') { const h = src.eq ? mons.find(y => y.c.id === src.eq) : null; if (h) tg = [h.c]; }
       else tg = mons.filter(y => (sp.whose === 'both' || (sp.whose === 'self') === (y.c.ctrl === p)) && !(sp.exSelf && y.c.id === src.id) && sp.pred(y.c)).map(y => y.c);
+      if (sp.tgFn) tg = (sp.tgFn(src, p) || []).filter(Boolean);
       if (sp.tfn) tg = tg.filter(c => sp.tfn(src, p, c));
-      if (sp.type === 'prop') { tg.forEach(c => { const a = ent(c); (a.props[sp.key] = a.props[sp.key] || []).push({ src: duName(src), ko: sp.ko, once: sp.once, n: sp.n, monOnly: sp.monOnly, oppOnly: sp.oppOnly, kinds: sp.kinds, other: sp.other, ctrl: p, text: sp.text }); }); return; }
+      if (sp.type === 'prop') { tg.forEach(c => { const a = ent(c); (a.props[sp.key] = a.props[sp.key] || []).push({ src: duName(src), ko: sp.ko, once: sp.once, n: sp.n, monOnly: sp.monOnly, oppOnly: sp.oppOnly, kinds: sp.kinds, other: sp.other, ph: sp.ph, ctrl: p, text: sp.text }); }); return; }
       tg = tg.filter(c => { if (c.id === src.id) return true; const a = map.get(c.id), im = a && a.props.immune; return !(im && im.some(y => (!y.oppOnly || p !== c.ctrl) && (!y.kinds || !y.kinds.length || y.kinds.includes(sct)))); });
       const op = sp.op || 'add', v = op === 'mul' ? sp.n : sp.sign * sp.n * (sp.count ? sp.count(src, p) : 1);
-      if (op === 'add' && !v) return;
-      tg.forEach(c => sp.ks.forEach(k => { const a = ent(c), v0 = v; { const v = sp.per ? v0 * duLv(c) : v0; if (op === 'add') a[k] += v; else if (op === 'set') a.set[k] = v; else a.mul[k] = (a.mul[k] == null ? 1 : a.mul[k]) * v; a.list.push({ k, v, op, src: duName(src), text: sp.text }); } }));
+      if (op === 'add' && !v && !sp.valFn) return;
+      tg.forEach(c => sp.ks.forEach(k => { const a = ent(c), v0 = v; { const v = sp.valFn ? sp.valFn(c, src, p) : sp.per ? v0 * duLv(c) : v0; if (op === 'add' && !v) return; if (op === 'add') a[k] += v; else if (op === 'set') a.set[k] = v; else a.mul[k] = (a.mul[k] == null ? 1 : a.mul[k]) * v; a.list.push({ k, v, op, src: duName(src), text: sp.text }); } }));
     });
   }
   return duAuraMemo;
@@ -1554,6 +1679,7 @@ function duExSummon(id, kind) {
       done: (ids) => duConfirm(kind === 'ritual' ? duRitualCheck(c, ids) : duMatCheck(c, kind, ids), () => {
         duSnap();
         const xs = ids.map(duFind).filter(Boolean);
+        const matK = xs.map(x => ({ id: x.c.id, kid: x.c.kid, lv: duHasLv(x.c) ? duLv(x.c) : 0 }));
         if (kind === 'xyz') {
           const stack = [];
           for (const x of xs) { const y = duRemove(x.c.id); if (!y) continue; (y.c.mats || []).forEach(mc => stack.push(mc)); if (!y.c.token) stack.push({ id: y.c.id, kid: y.c.kid, own: y.c.own, ctrl: y.c.own, face: 'up', pos: 'atk' }); }
@@ -1568,7 +1694,7 @@ function duExSummon(id, kind) {
           const ok = zn ? duMove(c.id, zn.z, { p, i: zn.i, face: 'up', pos: 'atk' }) : duMove(c.id, 'mz', { p, face: 'up', pos: 'atk' });
           if (!ok) { duAfter(false); return; }
           const posGo = (v) => {
-            c.pos = duIsLink(c) ? 'atk' : v; c.sum = kind; c.sumTurn = DU.turnNo; c.turn = DU.turnNo; c.proper = true;
+            c.pos = duIsLink(c) ? 'atk' : v; c.sum = kind; c.sumTurn = DU.turnNo; c.turn = DU.turnNo; c.proper = true; c.matK = matK; duGrantOnSummon(c, kind, matK, p); duAuraClear();
             duLog(`${duPN(p)}: 「${duName(c)}」을(를) ${ko} 소환.`);
             duEv('summon', c, { sub: 'special', as: ko, by: duCtrl(p) });
             if (!DU.chain.length && !DU.res) { DU.ev = { type: 'summoned', sub: 'special', ctrl: duCtrl(p), kid: c.kid }; DU.prio = DU.turn; DU.passes = 0; }
@@ -1644,7 +1770,7 @@ function duAct(k, id, arg) {
   if (k === 'pz') { duPlacePZ(id); return; }
   if (k === 'psum') { duPendSummon(p); return; }
   if (k === 'proc') { duProc(id); return; }
-  if (k.startsWith('aura:')) { const i = Number(k.slice(5)), sp = duContSpecs(c)[i]; if (!sp) return; duSnap(); c.auraOn = c.auraOn || {}; const on = sp.type !== 'lock' && sp.manual && !sp.acc ? !!c.auraOn[i] : c.auraOn[i] !== false; c.auraOn[i] = !on; DUI.sheet = { id }; duAfter(false); return; }
+  if (k.startsWith('aura:')) { const i = Number(k.slice(5)), sp = duContSpecs(c)[i]; if (!sp) return; duSnap(); c.auraOn = c.auraOn || {}; const on = sp.type !== 'lock' && sp.manual && !(sp.acc || sp.after || sp.matGrant || sp.sumGrant) ? !!c.auraOn[i] : c.auraOn[i] !== false; c.auraOn[i] = !on; DUI.sheet = { id }; duAfter(false); return; }
   if (k === 'neg') { duSnap(); c.neg = !c.neg; duLog(`「${duName(c)}」: 효과 무효 ${c.neg ? '표시' : '표시 해제'}.`); duAfter(false); return; }
   const simple = { discard: 'discard', destroy: 'destroy', release: 'release', send: 'send', banish: 'banish', hand: 'hand', deck: 'deck', deckB: 'deckB' };
   switch (k) {
@@ -1840,8 +1966,8 @@ function duContHtml(x) {
   const specs = duContSpecs(c);
   if (c.neg) out.push('<p class="text-[11px] text-rose-300 font-bold">효과 무효로 표시됨 — 이 카드의 지속 효과는 적용하지 않습니다.</p>');
   else specs.forEach((sp, i) => {
-    const cur = c.auraOn && c.auraOn[i], on = sp.type !== 'lock' && sp.manual && !sp.acc ? !!cur : cur !== false;
-    out.push(`<button type="button" data-du="act" data-k="aura:${i}" data-id="${c.id}" class="w-full text-left px-2 py-1.5 rounded-lg border ${on ? 'border-emerald-600 bg-emerald-950/50' : 'border-slate-600 bg-slate-800'} mt-1"><span class="text-[10px] font-black ${on ? 'text-emerald-300' : 'text-slate-400'}"><i class="fa-solid ${on ? 'fa-toggle-on' : 'fa-toggle-off'} mr-1"></i>${sp.acc ? '누적 효과 (일어날 때마다 자동 반영)' : sp.type === 'lock' ? '행동 제한' : sp.type === 'prop' ? (sp.manual ? '조건부 · ' : '') + sp.ko : sp.manual ? '조건부 지속 효과' : '지속 효과'} · ${on ? '적용 중' : (sp.manual ? '조건을 만족하면 눌러서 적용' : '꺼짐')}</span><br><span class="text-[11px] text-slate-200 break-keep">${esc(sp.text)}</span></button>`);
+    const cur = c.auraOn && c.auraOn[i], on = sp.type !== 'lock' && sp.manual && !(sp.acc || sp.after || sp.matGrant || sp.sumGrant) ? !!cur : cur !== false;
+    out.push(`<button type="button" data-du="act" data-k="aura:${i}" data-id="${c.id}" class="w-full text-left px-2 py-1.5 rounded-lg border ${on ? 'border-emerald-600 bg-emerald-950/50' : 'border-slate-600 bg-slate-800'} mt-1"><span class="text-[10px] font-black ${on ? 'text-emerald-300' : 'text-slate-400'}"><i class="fa-solid ${on ? 'fa-toggle-on' : 'fa-toggle-off'} mr-1"></i>${sp.acc ? '누적 효과 (일어날 때마다 자동 반영)' : sp.after ? '전투 뒤 자동 반영' : sp.matGrant ? '싱크로 소재로 쓰이면 자동 부여' : sp.sumGrant ? '소환하면 자동 부여' : sp.type === 'lock' ? '행동 제한' : sp.type === 'prop' ? (sp.manual ? '조건부 · ' : '') + sp.ko : sp.manual ? '조건부 지속 효과' : '지속 효과'} · ${on ? '적용 중' : (sp.manual ? '조건을 만족하면 눌러서 적용' : '꺼짐')}</span><br><span class="text-[11px] text-slate-200 break-keep">${esc(sp.text)}</span></button>`);
   });
   return out.length ? `<div class="mb-2">${out.join('')}</div>` : '';
 }
@@ -2042,7 +2168,7 @@ duLoadSaved();
 root.addEventListener('click', duClick);
 root.addEventListener('input', duInput);
 root.addEventListener('change', duInput);
-return { version: VERSION, render: renderDuel, get DU() { return DU; }, DUI, duStart, duFind, duAll, duActivate, duSummon, duAct, duJudge, duSteps, renderDuel, duRunSteps, duEndTurn, duSetPhase, duPass, duResolveStart, duResNext, duLP, duDraw, duStat, duLv, duOptKey, duEffs, resolvePart, duContSpecs, duAuraOf, duAuras, duMatSpec, duMatCheck, duExSummon, duLinked, duExZones, duExKind, duSumRule, duSumCheck, duLockCheck, duProp, duNames, duProc, duPlacePZ, duPendSummon, duRitualCheck, duBattleCalc, duAttack, duSpecial, duMove, duCondC, duPropHit, duCostParse, duLinkTargets, duAccum, duTiming, duPayCosts, duSetPhaseRaw: duSetPhase };
+return { version: VERSION, render: renderDuel, get DU() { return DU; }, DUI, duStart, duFind, duAll, duActivate, duSummon, duAct, duJudge, duSteps, renderDuel, duRunSteps, duEndTurn, duSetPhase, duPass, duResolveStart, duResNext, duLP, duDraw, duStat, duLv, duOptKey, duEffs, resolvePart, duContSpecs, duAuraOf, duAuras, duMatSpec, duMatCheck, duExSummon, duLinked, duExZones, duExKind, duSumRule, duSumCheck, duLockCheck, duProp, duNames, duProc, duPlacePZ, duPendSummon, duRitualCheck, duBattleCalc, duAttack, duSpecial, duMove, duCondC, duPropHit, duCostParse, duLinkTargets, duAccum, duTiming, duPayCosts, duSetPhaseRaw: duSetPhase, duAfterBattle, duGrantOnSummon };
 
 }
 global.YGODuel = { version: VERSION, requires: REQUIRES, init };
