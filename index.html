@@ -1690,7 +1690,7 @@
         c.lines.push(ja || en);
         if (ja) (c.idx = c.idx || []).push(flat);
         if (!c.kind) {
-          const d = ja.match(/^(.*?)(誘発即時効果|誘発効果|起動効果|永続効果|ルール効果|チェーンブロックの作られない効果|チェーンブロックの作られる効果)です/);
+          const d = ja.match(/^(.*?)(誘発即時効果|誘発効果|起動効果|永続効果|ルール効果|チェーンブロックの作られない効果|チェーンブロックの作られる効果)(?:です|となります|になります)/);
           if (d) {
             c.kind = { '誘発即時効果': 'quick', '誘発効果': 'trigger', '起動効果': 'ignition', '永続効果': 'continuous', 'ルール効果': 'rule', 'チェーンブロックの作られない効果': 'nochain', 'チェーンブロックの作られる効果': 'chain' }[d[2]];
             const pre = d[1];
@@ -1752,7 +1752,7 @@
       if (!c.kind) {
         const kw = bl.mm[5], pre = bl.mm[4] || '';
         c.kind = { '誘発即時効果': 'quick', '誘発効果': 'trigger', '起動効果': 'ignition', '永続効果': 'continuous', 'ルール効果': 'rule', 'チェーンブロックの作られない効果': 'nochain', 'チェーンブロックの作られる効果': 'chain', '発動する効果': 'chain', '適用する効果': 'continuous' }[kw] || null;
-        if (kw === 'いずれにも分類されない効果') c.kind = /発動/.test(bl.lines[0]) ? 'chain' : null;
+        if (kw === 'いずれにも分類されない効果') c.kind = /発動/.test(bl.lines[0]) ? 'chain' : bl.lines.some(x => /チェーンブロック(?:は|が)作られ(?:ません|る事はありません|ることはありません)/.test(x)) ? 'nochain' : null;
         c.loc = /手札・墓地|手札または墓地/.test(pre) ? 'handgy' : /手札/.test(pre) ? 'hand' : /墓地/.test(pre) ? 'gy' : /除外/.test(pre) ? 'banished' : /フィールド|ゾーン/.test(pre) ? 'field' : null;
       }
       c.lines.push(...bl.lines); c.idx = (c.idx || []).concat(bl.idx);
@@ -1765,7 +1765,7 @@
     m._fc = out;
     return out;
   }
-  const OLD_FAQ_RE = /^(?:『([①-⑳])』|「[^」]*」|『([^』]*)』)?\s*(?:の?(ペンデュラム|モンスター)?効果は|は)?、?([^。]*?)(誘発即時効果|誘発効果|起動効果|永続効果|ルール効果|チェーンブロックの作られない効果|チェーンブロックの作られる効果|いずれにも分類されない効果|発動する効果|適用する効果)です/;
+  const OLD_FAQ_RE = /^(?:『([①-⑳])』|「[^」]*」|『([^』]*)』)?\s*(?:の?(ペンデュラム|モンスター)?効果は|は)?、?([^。]*?)(誘発即時効果|誘発効果|起動効果|永続効果|ルール効果|チェーンブロックの作られない効果|チェーンブロックの作られる効果|いずれにも分類されない効果|発動する効果|適用する効果)(?:です|となります|になります)/;
 
   const NK_KO = { nochain: '체인 블록을 만들지 않는 효과', continuous: '지속 효과', rule: '룰 효과' };
   const analyzeCache = new WeakMap();
@@ -1804,10 +1804,15 @@
       for (const x of psegs) put(mk(x, true));
       for (const x of segs) put(mk(x, false));
       if (!segs.length && !psegs.length && cls.ss && main) {
-        const f = fc.M || {}, fk = f.kind || null;
-        const textAct = isActivated(main), isChain = fk ? !['nochain', 'continuous', 'rule'].includes(fk) : textAct;
-        const kind = ['quick', 'trigger', 'ignition'].includes(fk) ? fk : effKind(main);
-        put({ label: '몬스터 효과', text: main, num: null, key: 'M', isChain, kind, ss: kind === 'quick' ? 2 : 1, nkind: isChain ? null : (fk && fk !== 'chain' ? fk : 'continuous'), src: fk ? 'faq' : 'text', fkind: fk, isAct: false, opt: f.mand === true ? false : isOptional(main), dmgOK: f.dmg, faqLoc: f.loc, faqLines: f.lines || [], faqIdx: f.idx || [] });
+        // 번호 없는 예전 한국어 텍스트: 공식 FAQ가 새 텍스트(①②…) 기준이면 FAQ의 효과 구분을 그대로 따른다
+        const nums = Object.keys(fc).filter(k => /^[\u2460-\u2473]$/.test(k) && fc[k].kind).sort();
+        const keys = (fc.M && fc.M.kind) || !nums.length ? ['M'] : nums;
+        for (const key of keys) {
+          const f = fc[key] || {}, fk = f.kind || null, isM = key === 'M';
+          const textAct = isActivated(main), isChain = fk ? !['nochain', 'continuous', 'rule'].includes(fk) : textAct;
+          const kind = ['quick', 'trigger', 'ignition'].includes(fk) ? fk : effKind(main);
+          put({ label: isM ? '몬스터 효과' : `${key}의 효과`, text: main, num: isM ? null : key, key, isChain, kind, ss: kind === 'quick' ? 2 : 1, nkind: isChain ? null : (fk && fk !== 'chain' ? fk : 'continuous'), src: fk ? 'faq' : 'text', fkind: fk, isAct: false, cq: kind === 'ignition' && condQuick(main), opt: f.mand === true ? false : isOptional(main), dmgOK: f.dmg, faqLoc: f.loc, faqLines: f.lines || [], faqIdx: f.idx || [] });
+        }
       }
     }
     const r = { chain, nochain, all };
