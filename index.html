@@ -225,7 +225,7 @@
   </div>
 </nav>
 
-<script src="duel.js?v=32"></script>
+<script src="duel.js?v=33"></script>
 <script>
 (() => {
   'use strict';
@@ -3227,6 +3227,8 @@
         if (from && from !== want && !(from === 'handdeck' && (want === 'hand' || want === 'deck'))) return false;
       }
     }
+    // 「파괴되어 묘지로 보내졌을」: 파괴가 아닌 방법(버리기 · 릴리스 · 묘지로 보내기)으로 묘지에 간 것은 해당하지 않는다
+    if (/파괴되어 (?:자신(?:의)? )?묘지로 보내졌을|파괴되고 묘지로 보내졌을/.test(cond) && !['destroy', 'battle'].includes(type)) return false;
     if (type === 'search') return EVT_RE.search.test(cond);
     if (type === 'control') return EVT_RE.control.test(cond);
     if (type === 'facedown') return /뒷면 표시가 되었을|뒷면 수비 표시가 되었을/.test(cond);
