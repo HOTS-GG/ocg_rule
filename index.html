@@ -225,7 +225,7 @@
   </div>
 </nav>
 
-<script src="duel.js?v=4"></script>
+<script src="duel.js?v=7"></script>
 <script>
 (() => {
   'use strict';
@@ -5489,7 +5489,7 @@
   var DUEL, DUEL_ERR;
   function duelInit() {
     if (DUEL || DUEL_ERR) return;
-    try { if (window.YGODuel) DUEL = window.YGODuel.init({ $, CH, DK, KIND_KO, PHASE_KO, cardCache, cardName, costSpec, dkImg, dkLoad, dkType, effectsOf, esc, go, goCard, loadCard, norm, postTriggers, resolvePart, simulate, state, store, targetSpec, validateChain, validateOut }, $('#viewDuel')); else DUEL_ERR = '듀얼 보드 파일(duel.js)을 불러오지 못했습니다. 새로고침해 주세요.'; }
+    try { if (window.YGODuel) DUEL = window.YGODuel.init({ $, CH, DK, KIND_KO, PHASE_KO, analyze, cardCache, cardName, costSpec, dkImg, dkLoad, dkType, effectsOf, esc, go, goCard, loadCard, norm, postTriggers, resolvePart, simulate, state, store, targetSpec, validateChain, validateOut }, $('#viewDuel')); else DUEL_ERR = '듀얼 보드 파일(duel.js)을 불러오지 못했습니다. 새로고침해 주세요.'; }
     catch (e) { DUEL_ERR = e.message; console.error(e); }
     if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__duel = DUEL;
   }
