@@ -1683,8 +1683,11 @@
       for (const e of entries[k] || []) {
         flat++;
         const ja = e.ja || '', en = e.en || '';
-        const h = ja.match(/【(?:(ペンデュラム効果|モンスター効果)の)?([\u2460-\u2473])の効果について】/);
-        if (h) { key = (h[1] === 'ペンデュラム効果' ? 'P' : '') + h[2]; out[key] = out[key] || { lines: [] }; continue; }
+        // 【①の効果について】【①のモンスター効果について】【①モンスターの効果について】【③効果について】 등
+        const h = ja.match(/【(?:(ペンデュラム効果|モンスター効果)の)?([\u2460-\u2473])(?:の|に)?(ペンデュラム|モンスター)?の?効果について】/);
+        if (h) { key = (h[1] === 'ペンデュラム効果' || h[3] === 'ペンデュラム' ? 'P' : '') + h[2]; out[key] = out[key] || { lines: [] }; continue; }
+        // 【●の効果について】: 바로 앞 번호 효과가 부여하는 효과 → 같은 효과로 이어서 읽는다. 그 밖의 머리말은 다른 내용이므로 끊는다
+        if (/^【/.test(ja) && !/^【(?:[0-9０-９]つ目の)?●/.test(ja)) { key = null; continue; }
         if (!key) continue;
         const c = out[key];
         c.lines.push(ja || en);
@@ -1717,7 +1720,7 @@
       for (const e of entries[k] || []) {
         flat++;
         const ja = e.ja || '';
-        if (/【(?:.*?の)?[\u2460-\u2473]の効果について】/.test(ja)) { blk = null; continue; }
+        if (/【(?:.*?の)?[\u2460-\u2473](?:の|に)?(?:ペンデュラム|モンスター)?の?効果について】/.test(ja)) { blk = null; continue; }
         const mm = ja.match(OLD_FAQ_RE);
         if (mm || /このカードの発動時の効果です|カードの発動時の効果/.test(ja)) { blk = { mm, act: !mm, lines: [], idx: [] }; blocks.push(blk); }
         if (!blk) continue;
@@ -1781,7 +1784,8 @@
     const stSS = cls.kind === 'trap' ? (p === 'counter' ? 3 : 2) : (p === 'quickplay' ? 2 : 1);
     const chain = [], nochain = [], all = [];
     const mk = (x, isP) => {
-      const num = x.charAt(0), key = (isP ? 'P' : '') + num, f = fc[key] || {};
+      const num = x.charAt(0), key = (isP ? 'P' : '') + num;
+      const f = fc[key] || ((isP ? psegs : segs).length === 1 && fc[(isP ? 'P' : '') + 'M']) || {};
       const textAct = isActivated(x);
       const fk = f.kind || null;
       const isChain = fk ? !['nochain', 'continuous', 'rule'].includes(fk) : textAct;
