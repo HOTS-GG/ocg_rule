@@ -592,12 +592,42 @@ function duActivate(id, effIdx, opt = {}) {
   const pickTargets = () => {
     if (!spec || !spec.targeting) { commit(); return; }
     const zok = (x) => spec.zones.some(z => z === 'field' ? duOnField(x.z) : z === 'gy' ? x.z === 'gy' : x.z === 'ban');
-    const ok = (x) => x.c.id !== c.id || !/이 카드 이외|다른/.test(e.text) ? (zok(x) && x.c.kid
+    // 대상 문구에 적힌 조건(카드군 · 종족 · 속성 · 레벨 · 마법/함정 종류 · 뒷면)을 그대로 적용한다
+    const tmm = String(e.text || '').match(/([^.。]*?)\s*(?:(\d+)장(까지)?)?(?:을|를)?\s*대상으로 (?:하고|하여|해서|해)/);
+    let tobj = tmm ? tmm[1].split(/[,，]/).pop() : '', tpred = null, exact = !!(tmm && tmm[2] && !tmm[3]);
+    if (tobj && !/\d+장(?:과|와|,)|또는 (?:자신|상대)|각각/.test(tobj)) { try { const f = duObjPred(tobj.replace(/이 카드 이외의|^.*?(?:발동할 수 있다|경우|때)[,，]?\s*/g, ' ')); if (f.n) tpred = f; } catch (er) {} }
+    const fdOnly = /뒷면 표시|세트된/.test(tobj) && !/앞면/.test(tobj);
+    const pzOnly = /펜듈럼 존/.test(tobj);
+    // 「자신 묘지의 A 1장과 상대 필드의 B 1장을 대상으로」: 부분마다 따로 고른다
+    const pm = tobj.match(/^(.*?)(\d+)장(?:과|와)\s*(.+)$/);
+    if (pm && !/또는|각각|장(?:과|와).*장(?:과|와)/.test(tobj)) {
+      const part = (txt, n, base) => {
+        const zs = [/필드|앞면 표시|뒷면 표시|세트된|몬스터 존|마법 & 함정 존/.test(txt) ? 'field' : null, /묘지/.test(txt) ? 'gy' : null, /제외/.test(txt) ? 'ban' : null].filter(Boolean);
+        const whose = /상대/.test(txt) && !/자신|서로/.test(txt) ? 'opp' : /자신/.test(txt) && !/상대/.test(txt) ? 'self' : (zs.length || !base ? 'both' : base.whose);
+        let pr = null; try { const f = duObjPred(txt.replace(/이 카드 이외의|그 몬스터가 장착 가능한|^.*?(?:발동할 수 있다|경우|때)[,，]?\s*/g, ' ')); if (f.n) pr = f; } catch (er) {}
+        const hasM = /몬스터/.test(txt), hasST = /마법|함정/.test(txt);
+        return { txt: txt.trim(), n, zs: zs.length ? zs : (base ? base.zs : ['field']), whose, pr, cat: hasM && !hasST ? 'mon' : 'any', fu: /앞면 표시/.test(txt), fd: /뒷면 표시|세트된/.test(txt) && !/앞면/.test(txt), stz: /마법 & 함정 존/.test(txt) };
+      };
+      const p1 = part(pm[1], +pm[2], null), p2 = part(pm[3], tmm[2] ? +tmm[2] : 1, p1), parts = [p1, p2];
+      l.tg = [];
+      const okP = (k) => (x) => (x.c.id !== c.id || !/이 카드 이외|다른/.test(k.txt)) && !l.tg.includes(x.c.id) && x.c.kid && k.zs.some(z => z === 'field' ? duOnField(x.z) && (!k.stz || x.z === 'st' || x.z === 'fz') : x.z === z)
+        && (k.cat !== 'mon' || duIsMon(x.c)) && (k.whose === 'both' || (k.whose === 'self') === ((duOnField(x.z) ? x.c.ctrl : x.c.own) === p)) && (!k.fu || x.c.face !== 'down') && (!k.fd || !duOnField(x.z) || x.c.face === 'down') && (!k.pr || k.pr(x.c));
+      const stepT = (i) => {
+        if (i >= parts.length) { commit(); return; }
+        const k = parts[i], okk = okP(k);
+        if (duAll().filter(okk).length < k.n) { chk.err.push(`대상으로 할 수 있는 카드가 없습니다 (${k.txt.slice(0, 50)}).`); commit(); return; }
+        DUI.pick = { title: `「${duName(c)}」 ${e.label}: 대상 ${i + 1}/${parts.length} — ${k.txt.slice(0, 40)} ${k.n}장`, max: k.n, min: k.n, many: k.n > 1, sel: [], ok: okk, piles: k.zs.filter(z => z !== 'field'), done: (ids) => { l.tg.push(...ids); stepT(i + 1); } };
+        renderDuel();
+      };
+      stepT(0); return;
+    }
+    const ok = (x) => x.c.id !== c.id || !/이 카드 이외|다른/.test(e.text) ? (zok(x) && x.c.kid && (!tpred || tpred(x.c)) && (!fdOnly || !duOnField(x.z) || x.c.face === 'down') && (!pzOnly || !!x.c.pz)
       && (spec.cat === 'any' || (spec.cat === 'mon') === duIsMon(x.c))
       && (spec.whose === 'both' || (spec.whose === 'self') === ((duOnField(x.z) ? x.c.ctrl : x.c.own) === p))
       && (!spec.faceup || x.c.face !== 'down')) : false;
-    if (!duAll().some(ok)) { chk.err.push('대상으로 할 수 있는 카드가 없습니다.'); commit(); return; }
-    DUI.pick = { title: `「${duName(c)}」 ${e.label}: 대상을 고르세요${spec.max > 1 ? ' (' + spec.max + '장까지)' : ''}`, max: spec.max, min: 1, sel: [], ok, piles: spec.zones.filter(z => z !== 'field'), done: (ids) => { l.tg = ids; commit(); } };
+    if (!duAll().some(ok)) { chk.err.push(`대상으로 할 수 있는 카드가 없습니다${tobj ? ' (' + tobj.trim().slice(0, 50) + ')' : ''}.`); commit(); return; }
+    if (exact && spec.max > 1 && spec.max < 90 && duAll().filter(ok).length < spec.max) { chk.err.push(`대상으로 할 카드가 부족합니다 (${spec.max}장 필요).`); commit(); return; }
+    DUI.pick = { title: `「${duName(c)}」 ${e.label}: 대상을 고르세요${spec.max > 1 ? ' (' + spec.max + (exact ? '장)' : '장까지)') : ''}`, max: spec.max, min: exact && spec.max < 90 ? spec.max : 1, many: spec.max > 1, sel: [], ok, piles: spec.zones.filter(z => z !== 'field'), done: (ids) => { l.tg = ids; commit(); } };
     renderDuel();
   };
   const pickCost = () => {
@@ -1347,6 +1377,15 @@ function duPropHit(c, key, src) {
 const duResCtx = () => { if (!DU || !DU.res) return null; const l = DU.chain[DU.res.i]; return l ? { p: l.p, ct: (duRow(l.kid) || {}).ct, id: l.cid, name: l.name } : null; };
 
 // ---------- 코스트: 무엇을 낼지 직접 고른다 ----------
+function duObjPred(all) {
+  const ph = all.replace(/자신|상대|서로|패|필드(?: 위)?|묘지|제외 상태인?|제외되어 있는|앞면 표시(?:의|로 존재하는)?|뒷면 표시(?:의|로 존재하는)?|세트된|존재하는/g, ' ');
+  const bare = all.replace(/"[^"]*"/g, ' '), tests = [];
+  if (/마법\s*(?:\/|·)\s*함정/.test(bare)) { if (!/몬스터/.test(bare)) tests.push((c) => { const r = duRow(c.kid) || {}; return r.ct === 'spell' || r.ct === 'trap' || !!c.asSpell; }); }
+  else { const sm = bare.match(/(일반|장착|필드|지속|속공|의식)?\s*마법(?: 카드)?/), tm = bare.match(/(일반|지속|카운터)?\s*함정(?: 카드)?/), PR = { '일반': '', '장착': 'equip', '필드': 'field', '지속': 'continuous', '속공': 'quickplay', '의식': 'ritual', '카운터': 'counter' };
+    if ((sm || tm) && !/몬스터/.test(bare)) tests.push((c) => { const r = duRow(c.kid) || {}; return !!(sm && r.ct === 'spell' && (!sm[1] || r.prop === PR[sm[1]])) || !!(tm && r.ct === 'trap' && (!tm[1] || r.prop === PR[tm[1]])); }); }
+  const pr0 = duPred(ph);
+  return tests.length ? Object.assign((c) => pr0(c) && tests.every(t => t(c)), { n: pr0.n + tests.length }) : pr0;
+}
 function duCostParse(text0) {
   const out = [];
   const text = text0.replace(/게임에서 제외/g, '제외').replace(/묘지(?:에|로) 버리고/g, '버리고').replace(/(?:엔드 페이즈까지|다음 (?:자신 |상대 )?스탠바이 페이즈까지|뒷면 표시로|뒷면으로) 제외하고/g, '제외하고').replace(/덱\s*\/\s*엑스트라 덱으로 되돌리고/g, '덱으로 되돌리고').replace(/(\d+장)(?:과|와) 이 카드를/g, '$1을').replace(/((?:패|필드|묘지)(?:\s*\/\s*(?:패|필드|묘지|덱|엑스트라 덱))*)\(앞면 표시\)에서/g, '$1에서 앞면 표시').replace(/묘지에 보내고/g, '묘지로 보내고').replace(/필드 위에 앞면 표시로 존재하는/g, '필드의 앞면 표시의').replace(/덱에 되돌리고/g, '덱으로 되돌리고').replace(/덱 맨 아래로 되돌리고/g, '덱으로 되돌리고').replace(/상대에게 보여주고 패(?: \/ 엑스트라 덱)?(?:으)?로 되돌리고/g, '패로 되돌리고').replace(/^이 카드는[,、]?\s*/, '');
