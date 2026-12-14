@@ -594,6 +594,7 @@ function duActivate(id, effIdx, opt = {}) {
           const host = (c.mats && c.mats.length) ? c : (duMons(p).map(x => x.c).find(x => (x.mats || []).length) || c);
           for (let i = 0; i < (cost.n || 1); i++) { const pi = (l.costM || []).length ? (host.mats || []).findIndex(y => y.id === l.costM[i]) : -1; const mc = pi >= 0 ? host.mats.splice(pi, 1)[0] : (host.mats || []).pop(); if (!mc) { duMsg('warn', '제거할 엑시즈 소재가 부족합니다.'); break; } DU.p[mc.own].gy.push(mc); duLog(`「${duName(host)}」의 엑시즈 소재 「${duName(mc)}」을(를) 제거.`); duEv('gy', mc, { fromField: false }); }
         } else if (cost.self) { duSend(c.id, { banish: 'banish', discard: 'discard', release: 'release', deck: 'deck', gy: 'send' }[cost.type] || 'send', { by: p }); DU.baseDirty = true; }
+        if (l.costCtr) { const y = duFind(l.costCtr.id); if (y) { y.c.ctr = Math.max(0, (y.c.ctr || 0) - l.costCtr.n); duLog(`코스트: 「${duName(y.c)}」의 카운터 ${l.costCtr.n}개 제거.`); } }
         l.costB.forEach(cid => { duSend(cid, (l.costHow && l.costHow[cid]) || { banish: 'banish', discard: 'discard', release: 'release', deck: 'deck', gy: 'send' }[cost.type] || 'send', { by: p }); DU.baseDirty = true; });
       }
       if (key) DU.used[key] = true;
@@ -664,6 +665,14 @@ function duActivate(id, effIdx, opt = {}) {
     if (cost && cost.type === 'detach') {
       const host = (c.mats && c.mats.length) ? c : (duMons(p).map(y => y.c).find(y => (y.mats || []).length) || c), n = cost.n || 1;
       if ((host.mats || []).length > n) { duMatPick(host, n, '코스트로 제거할 엑시즈 소재', (ids) => { l.costM = ids; pickTargets(); }); return; }
+    }
+    if (cost && cost.type === 'counter') {
+      // 카운터를 제거하는 코스트: 이 카드(또는 고른 카드)의 카운터를 실제로 줄인다
+      const has = (y) => duOnField(y.z) && (y.c.ctr || 0) > 0 && (cost.own ? y.c.id === c.id : y.c.ctrl === p), cand = duAll().filter(has), n = cost.cn || 1;
+      if (!cand.length || cand.reduce((a2, y) => a2 + y.c.ctr, 0) < n) { chk.err.push(`코스트로 제거할 카운터가 부족합니다 (${cost.text}).`); pickTargets(); return; }
+      const take = (y) => { l.costCtr = { id: y.c.id, n: Math.min(n, y.c.ctr) }; pickTargets(); };
+      if (cand.length === 1) { take(cand[0]); return; }
+      DUI.pick = { title: `코스트: ${cost.text} — 카운터를 제거할 카드`, max: 1, min: 1, sel: [], ok: has, done: (ids) => take(duFind(ids[0])) }; renderDuel(); return;
     }
     if (!cost || cost.self || ['lp', 'detach', 'reveal'].includes(cost.type) || !cost.n) { pickTargets(); return; }
     const head0 = (String(e.text || '').replace(/^[\u2460-\u2473]\s*[:：]\s*/, '').match(/^([\s\S]*?)(?:발동할 수 있다|발동한다)/) || [])[1] || '';

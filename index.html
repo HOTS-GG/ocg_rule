@@ -225,7 +225,7 @@
   </div>
 </nav>
 
-<script src="duel.js?v=40"></script>
+<script src="duel.js?v=41"></script>
 <script>
 (() => {
   'use strict';
@@ -1716,8 +1716,8 @@
           }
         }
         if (/必ず発動/.test(ja)) c.mand = true;
-        if (/ダメージステップ(?:中)?でも(?:発動|適用)/.test(ja)) c.dmg = true;
-        if (/ダメージステップ(?:中)?には(?:発動|適用)できません/.test(ja)) c.dmg = false;
+        if (/ダメージステップ(?:中)?(?:でも|にも)、?(?:発動|適用)|ダメージステップ中に条件を満たした場合でも(?:発動|適用)/.test(ja)) c.dmg = true;
+        if (/ダメージステップ(?:中)?(?:には|に|では)、?(?:発動|適用)(?:できません|する事はできません|することはできません|する事ができません|はできません)/.test(ja)) c.dmg = false;
       }
     }
     // 예전 형식: 『①』のモンスター効果は、フィールドで発動する誘発効果です / 「카드명」のモンスター効果は起動効果です / 『예전 텍스트』は永続効果です
@@ -1770,8 +1770,8 @@
       c.lines.push(...bl.lines); c.idx = (c.idx || []).concat(bl.idx);
       for (const ja of bl.lines) {
         if (/必ず発動/.test(ja)) c.mand = true;
-        if (/ダメージステップ(?:中)?でも(?:発動|適用)/.test(ja)) c.dmg = true;
-        if (/ダメージステップ(?:中)?には(?:発動|適用)できません/.test(ja)) c.dmg = false;
+        if (/ダメージステップ(?:中)?(?:でも|にも)、?(?:発動|適用)|ダメージステップ中に条件を満たした場合でも(?:発動|適用)/.test(ja)) c.dmg = true;
+        if (/ダメージステップ(?:中)?(?:には|に|では)、?(?:発動|適用)(?:できません|する事はできません|することはできません|する事ができません|はできません)/.test(ja)) c.dmg = false;
       }
     }
     m._fc = out;
@@ -2665,14 +2665,16 @@
     const sent = head.split(/[.。]/).pop();
     const typeOf = (v) => /제외/.test(v) ? 'banish' : (/버리/.test(v) ? 'discard' : (/릴리스/.test(v) ? 'release' : (/되돌리/.test(v) ? 'deck' : 'gy')));
     // 카드가 이동하지 않는 코스트
-    if (/지불하고/.test(sent) && /LP|라이프/.test(sent)) { const num = (sent.match(/\d[\d,]*/) || [])[0]; return { self: false, zone: 'none', n: 0, type: 'lp', text: /절반/.test(sent) ? 'LP 절반' : (num ? num + ' LP' : 'LP') }; }
+    if (/지불하고|지불하여|지불해서|지불하는 것으로/.test(sent) && /LP|라이프/.test(sent)) { const num = (sent.match(/\d[\d,]*/) || [])[0]; return { self: false, zone: 'none', n: 0, type: 'lp', text: /절반/.test(sent) ? 'LP 절반' : (num ? num + ' LP' : 'LP') }; }
     if (/소재[^,，]*?제거하고/.test(sent)) return { self: false, zone: '소재', n: +((sent.match(/(\d+)개/) || [])[1] || 1), type: 'detach' };
+    // 카운터를 제거하는 코스트
+    { const cm = sent.match(/카운터를 (?:(\d+)개|[^,，]*?) ?제거하고/); if (cm) return { self: false, zone: 'none', n: 0, type: 'counter', cn: cm[1] ? +cm[1] : null, own: /이 카드(?:의|에)/.test(sent), text: cm[0] }; }
     if (/(?:공개하고|보여주고)\s*$/.test(sent.trim()) || /(?:공개하고|보여주고)[,，]?\s*(?:[^,，]*?)$/.test(sent)) {
       if (!/버리고|묘지로 보내고|제외하고|릴리스하고/.test(sent)) return { self: /이 카드를/.test(sent), zone: 'none', n: 0, type: 'reveal' };
     }
-    let m = sent.match(/이 카드를\s*(?:패에서\s*|필드에서\s*|묘지에서\s*|제외 상태에서\s*|게임에서\s*)?(버리고|묘지로 보내고|제외하고|릴리스하고|덱으로 되돌리고|덱 (?:맨 )?(?:위|아래)(?:에|로) 되돌리고)/);
+    let m = sent.match(/이 카드를\s*(?:패에서\s*|필드에서\s*|묘지에서\s*|제외 상태에서\s*|게임에서\s*|주인의\s*)?(버리고|묘지로 보내고|제외하고|릴리스하고|(?:엑스트라 )?덱으로 되돌리고|(?:주인의 )?(?:엑스트라 )?덱(?:으로|에) 되돌리고|덱 (?:맨 )?(?:위|아래)(?:에|로) 되돌리고)/);
     if (m) return { self: true, type: typeOf(m[1]) };
-    m = sent.replace(/"[^"]*"/g, '""').match(/(패|엑스트라 덱|덱|묘지|필드|제외되어 있는|제외 상태)[^,，.。]*?(?:(\d+)장(?:을|를)?)?\s*(버리고|묘지로 보내고|제외하고|릴리스하고|덱으로 되돌리고|덱에 되돌리고)/);
+    m = sent.replace(/"[^"]*"/g, '""').replace(/마법 & 함정 존|몬스터 존|펜듈럼 존/g, '필드').match(/(패|엑스트라 덱|덱|묘지|필드|제외되어 있는|제외 상태)[^,，.。]*?(?:(\d+)장(?:을|를)?)?\s*(버리고|묘지로 보내고|제외하고|릴리스하고|덱으로 되돌리고|덱에 되돌리고)/);
     if (m && /^제외/.test(m[1])) m[1] = '제외';
     if (m) return { self: false, zone: m[1] === '필드' || /릴리스/.test(m[3]) ? 'field' : m[1], n: m[2] ? +m[2] : 1, type: typeOf(m[3]) };
     m = sent.match(/(\d+)장을?\s*릴리스하고/);
