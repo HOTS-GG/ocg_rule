@@ -250,8 +250,17 @@ function duCheckSummon(c, p, kind, ctx) {
 const duTributes = (c) => { const lv = duLv(c); return lv >= 7 ? 2 : lv >= 5 ? 1 : 0; };
 
 // ---------- 행동 ----------
+// 기본 규칙: 융합 · 싱크로 · 엑시즈 · 링크 몬스터는 패 · 메인 덱에 있을 수 없고, 그 밖의 카드는 엑스트라 덱에 뒷면으로 있을 수 없다
+function duZoneFix() {
+  if (!DU) return;
+  DU.p.forEach((P, p) => {
+    for (const z of ['hand', 'deck']) for (let i = P[z].length - 1; i >= 0; i--) { const c = P[z][i]; if (!c.kid || c.token || !duM(c.kid) || !duIsExtra(c)) continue; P[z].splice(i, 1); c.face = 'up'; delete c.fu; DU.p[c.own].extra.push(c); duMsg('warn', `「${duName(c)}」은(는) ${DU_EXKO[duExKind(c)] || '엑스트라 덱'} 몬스터이므로 ${z === 'hand' ? '패' : '메인 덱'}에 둘 수 없습니다. 엑스트라 덱으로 옮겼습니다.`); }
+    for (let i = P.extra.length - 1; i >= 0; i--) { const c = P.extra[i]; if (!c.kid || !duM(c.kid) || duIsExtra(c) || (c.fu && duIsPend(c))) continue; P.extra.splice(i, 1); delete c.fu; DU.p[c.own].deck.push(c); duMsg('warn', `「${duName(c)}」은(는) 엑스트라 덱에 넣을 수 없는 카드입니다. 메인 덱으로 옮겼습니다.`); }
+  });
+}
 function duAfter(scan) {
   duAuraClear();
+  duZoneFix();
   if (DU && DU.locks.some(k => k.until === 'resp') && !(DU.ev && DU.ev.type === 'summoned' && !DU.chain.length && !DU.res)) DU.locks = DU.locks.filter(k => k.until !== 'resp');
   if (!DU) { renderDuel(); return; }
   duCleanup();
@@ -2219,6 +2228,7 @@ function duActs(x) {
   a('info', '카드 상세 · FAQ 보기', 'fa-circle-info');
   return A;
 }
+const DU_MANUAL = new Set(['discard', 'banish', 'banishD', 'deck', 'deckB', 'give', 'release', 'destroy', 'send', 'hand', 'ctrl', 'asEq', 'asMat', 'mat', 'detach', 'stat', 'facedown', 'neg', 'del']);
 function duAct(k, id, arg) {
   const x = duFind(id); if (!x) return;
   const c = x.c, onF = duOnField(x.z), p = onF ? c.ctrl : c.own;
@@ -2230,6 +2240,7 @@ function duAct(k, id, arg) {
   if (k === 'proc') { duProc(id); return; }
   if (k.startsWith('aura:')) { const i = Number(k.slice(5)), sp = duContSpecs(c)[i]; if (!sp) return; duSnap(); c.auraOn = c.auraOn || {}; const on = sp.type !== 'lock' && sp.manual && !(sp.acc || sp.after || sp.matGrant || sp.sumGrant) ? !!c.auraOn[i] : c.auraOn[i] !== false; c.auraOn[i] = !on; DUI.sheet = { id }; duAfter(false); return; }
   if (k === 'neg') { duSnap(); c.neg = !c.neg; duLog(`「${duName(c)}」: 효과 무효 ${c.neg ? '표시' : '표시 해제'}.`); duAfter(false); return; }
+  if (DU_MANUAL.has(k) && !['stat', 'mat', 'asMat', 'asEq', 'ctrl'].includes(k)) duLog(`[수동 조작] ${duPN(p)}: 「${duName(c)}」 — 효과 · 코스트 처리 없이 직접 옮김.`);
   const simple = { discard: 'discard', destroy: 'destroy', release: 'release', send: 'send', banish: 'banish', hand: 'hand', deck: 'deck', deckB: 'deckB' };
   switch (k) {
     case 'ident': DUI.modal = { type: 'search', title: '이 카드는 무엇인가요?', q: '', done: (kid) => { duSnap(); c.kid = kid; duLog(`${duPN(p)}의 카드가 「${duName(c)}」(으)로 확인되었습니다.`); DUI.sheet = { id }; duAfter(false); } }; renderDuel(); return;
@@ -2461,7 +2472,8 @@ function duSheetHtml() {
     ${(() => { const R = duSumRule(c); const st = [c.proper && duSumRule(c).needProper ? '<p class="text-[11px] text-emerald-300">정규 소환됨 — 묘지 · 제외 상태에서 효과로 특수 소환할 수 있습니다.</p>' : '', c.fu ? '<p class="text-[11px] text-sky-300">엑스트라 덱에 앞면 표시로 있음 (펜듈럼 소환 가능)</p>' : ''].join(''); return (R.texts && R.texts.length ? `<div class="mb-2 rounded-lg border border-rose-900/60 bg-rose-950/30 p-2"><p class="text-[10px] font-black text-rose-300 mb-0.5">소환 조건</p>${R.texts.map(t => `<p class="text-[11px] text-slate-200 break-keep">${esc(t)}</p>`).join('')}</div>` : '') + st; })()}
     ${row && row.text ? `<details class="mb-2"><summary class="text-[11px] text-amber-300 font-bold cursor-pointer">효과 텍스트 보기</summary><p class="text-[12px] text-slate-200 leading-relaxed break-keep mt-1 whitespace-pre-line">${esc(row.text)}</p></details>` : ''}
     ${(c.mats || []).length ? `<p class="text-[11px] text-slate-300 mb-2">엑시즈 소재: ${c.mats.map(m => '「' + esc(duName(m)) + '」').join(' · ')}</p>` : ''}
-    <div class="grid grid-cols-2 gap-1.5">${acts.filter(a => a.cls !== 'off').map(a => `<button type="button" data-du="act" data-k="${a.k}" data-id="${c.id}" class="text-left px-2.5 py-2.5 rounded-lg text-xs font-bold break-keep ${a.cls === 'pri' ? 'bg-amber-500 text-ink-900 col-span-2' : 'bg-slate-700 text-slate-100'}"><i class="fa-solid ${a.icon} mr-1.5"></i>${esc(a.label)}</button>`).join('')}</div>
+    <div class="grid grid-cols-2 gap-1.5">${acts.filter(a => a.cls !== 'off' && !DU_MANUAL.has(a.k)).map(a => `<button type="button" data-du="act" data-k="${a.k}" data-id="${c.id}" class="text-left px-2.5 py-2.5 rounded-lg text-xs font-bold break-keep ${a.cls === 'pri' ? 'bg-amber-500 text-ink-900 col-span-2' : 'bg-slate-700 text-slate-100'}"><i class="fa-solid ${a.icon} mr-1.5"></i>${esc(a.label)}</button>`).join('')}</div>
+    ${acts.some(a => DU_MANUAL.has(a.k)) ? `<details class="mt-2" ${DUI.manOpen ? 'open' : ''}><summary class="text-[11px] text-slate-400 font-bold cursor-pointer">수동 조작 — 효과 · 코스트 없이 카드를 직접 옮기기 (기록 · 정정용)</summary><p class="mt-1 text-[10px] text-amber-300/90 break-keep">룰에서는 효과나 코스트 없이 카드를 버리거나 옮길 수 없습니다. 앱이 자동으로 처리하지 못한 효과를 직접 반영하거나 입력을 바로잡을 때만 쓰세요.</p><div class="mt-1.5 grid grid-cols-2 gap-1.5">${acts.filter(a => DU_MANUAL.has(a.k)).map(a => `<button type="button" data-du="act" data-k="${a.k}" data-id="${c.id}" class="text-left px-2.5 py-2.5 rounded-lg text-xs font-bold break-keep ${a.cls === 'pri' ? 'bg-amber-500 text-ink-900 col-span-2' : 'bg-slate-700 text-slate-100'}"><i class="fa-solid ${a.icon} mr-1.5"></i>${esc(a.label)}</button>`).join('')}</div></details>` : ''}
     ${acts.some(a => a.cls === 'off') ? `<details class="mt-2"><summary class="text-[11px] text-slate-400 font-bold cursor-pointer">지금은 발동할 수 없는 효과 ${acts.filter(a => a.cls === 'off').length}개 (이유 보기)</summary>${acts.filter(a => a.cls === 'off').map(a => `<div class="mt-1 px-2 py-1.5 rounded-lg bg-slate-900/70 border border-slate-700 flex items-start gap-2"><p class="flex-1 min-w-0 text-[11px] break-keep"><span class="font-black text-slate-300">${esc(a.label)}</span><br><span class="text-rose-300">${esc(a.why)}</span></p><button type="button" data-du="act" data-k="${a.k}" data-id="${c.id}" class="shrink-0 px-2 py-1 rounded-lg bg-slate-700 text-slate-300 text-[10px] font-bold">그래도 발동</button></div>`).join('')}</details>` : ''}
   </div></div>`;
 }
@@ -2583,7 +2595,7 @@ function duClick(ev) {
       duAfter(false); return;
     }
     case 'draw': duSnap(); duDraw(num(d.p), 1); duAfter(false); return;
-    case 'add': { const p = num(d.p); DUI.modal = { type: 'search', title: `${duPN(p)}의 패에 카드 추가`, q: '', done: (kid) => { duSnap(); const c = duMk(kid, p); const u = DU.p[p].hand.findIndex(x => !x.kid && !x.token); if (u >= 0) DU.p[p].hand.splice(u, 1); DU.p[p].hand.push(c); DUI.modal = null; DUI.sheet = { id: c.id }; duAfter(false); } }; renderDuel(); return; }
+    case 'add': { const p = num(d.p); DUI.modal = { type: 'search', title: `${duPN(p)}의 패에 카드 추가`, q: '', done: (kid) => { duSnap(); const c = duMk(kid, p); if (duIsExtra(c)) { DU.p[p].extra.push(c); duMsg('warn', `「${duName(c)}」은(는) 패에 둘 수 없는 몬스터입니다. 엑스트라 덱에 넣었습니다.`); } else { const u = DU.p[p].hand.findIndex(x => !x.kid && !x.token); if (u >= 0) DU.p[p].hand.splice(u, 1); DU.p[p].hand.push(c); } DUI.modal = null; DUI.sheet = { id: c.id }; duAfter(false); } }; renderDuel(); return; }
     case 'zone': { const p = num(d.p), z = d.z, i = num(d.i); if (DUI.zpick) { const zp = DUI.zpick, q = zp.zones.find(q => q.z === z && q.i === i && (z === 'emz' || q.p === p)); if (!q) return; DUI.zpick = null; zp.done(q); return; } if (DUI.pick) return; DUI.modal = { type: 'search', title: `${duPN(p)}의 ${DU_ZKO[z]}에 카드 놓기 (상황 재현)`, q: '', done: (kid) => { duSnap(); const c = duMk(kid, p, { turn: DU.turnNo - 1 }); if (z === 'emz') DU.emz[i] = c; else if (z === 'fz') DU.p[p].fz = c; else DU.p[p][z][i] = c; duLog(`${duPN(p)}의 ${DU_ZKO[z]}에 「${duName(c)}」을(를) 놓았습니다 (직접 배치).`); DUI.modal = null; duAfter(false); } }; renderDuel(); return; }
     case 'pile': DUI.modal = { type: 'pile', browse: true, title: DU_ZKO[d.z], p: num(d.p), zones: [d.z], sel: [], q: '' }; renderDuel(); return;
     case 'shuffle': duSnap(); duShuffle(DU.p[m.p].deck); duLog(`${duPN(m.p)}: 덱을 섞었습니다.`); DUI.modal = null; duAfter(false); return;
