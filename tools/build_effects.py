@@ -388,25 +388,57 @@ WHAT = [('エクストラデッキから特殊召喚|EXデッキから特殊召�
         ('セットできない', 'set'), ('表示形式を変更できない', 'changePos'), ('リリースできない', 'release'), ('ドロー', 'draw'), ('手札に加え', 'add')]
 
 
+# 제약 문장의 끝(서술부) → 무엇을 못 하는가. 문장 앞쪽의 낱말(「特殊召喚したモンスターは…」)에 속지 않도록 반드시 끝에서 읽는다.
+LOCK_PRED = [
+    (r'(?:通常召喚|召喚)・(?:反転召喚・)?特殊召喚(?:でき|する事ができ|は行え)(?:ない|ず)', ['ns', 'ss']),
+    (r'(EXデッキ|エクストラデッキ|デッキ|墓地|手札)?(?:から)?特殊召喚(?:でき|する事ができ|は行え)(?:ない|ず)', ['ss']),
+    (r'(?:通常召喚|召喚・反転召喚|召喚)(?:でき|する事ができ)(?:ない|ず)', ['ns']),
+    (r'バトルフェイズを行(?:え|う事ができ)(?:ない|ず)', ['battlePhase']),
+    (r'攻撃宣言?(?:でき|する事ができ)(?:ない|ず)', ['attack']),
+    (r'セット(?:でき|する事ができ)(?:ない|ず)', ['set']),
+    (r'(?:の効果)?を?発動(?:でき|する事ができ)(?:ない|ず)', ['act']),
+]
+FROMZ = {'EXデッキ': 'extra', 'エクストラデッキ': 'extra', 'デッキ': 'deck', '墓地': 'gy', '手札': 'hand'}
+
+
 def lock_parse(ja0):
-    """「~할 수 없다」 제약 → 누구에게 · 무엇을 · 예외 · 언제까지 · 언제부터."""
-    s, names = mask(ja0)
-    if not re.search(r'できない|行えない|できず|しか', s): return None
+    """플레이어에게 걸리는 「~할 수 없다」 제약 → 누구에게 · 무엇을 · 예외(밖에) / 범위 · 언제까지 · 언제부터.
+    카드 한 장에 걸리는 제약(「このモンスターは攻撃できない」)과 여기서 다루지 않는 서술부는 ok: False."""
+    s, names = mask(ja0.rstrip('。'))
+    if not re.search(r'ない$|ず$', s): return None
     o = {}
     o['since'] = 'actTurn' if re.search(r'(?:この効果|このカード)を発動するターン|この効果を使用するターン', s) else 'after' if re.search(r'発動後', s) else 'now'
-    if re.search(r'ターン終了時まで|このターン|発動するターン|使用するターン', s): o['until'] = 'eot'
-    elif re.search(r'次の(?:自分|相手)?の?ターン(?:の)?終了時まで', s): o['until'] = 'nextEot'
-    elif re.search(r'デュエル中', s): o['until'] = 'duel'
-    elif re.search(r'存在する限り|限り', s): o['until'] = 'whileOn'
-    m = re.search(r'(自分|相手|お互い)は', s)
-    if m: o['who'] = WHO[m.group(1)]
-    elif re.search(r'この効果で特殊召喚したモンスター|このカード|そのモンスター|このトークン', s): o['who'] = 'card'
-    for pat, w in WHAT:
-        if re.search(pat, s): o['what'] = w; break
-    m = re.search(r'(?:自分|相手|お互い)は(.+?)しか(?:EXデッキから|エクストラデッキから)?(?:特殊召喚|召喚|発動)', s)
-    if m:
-        q = np(m.group(1), names); o['only'] = q
-    o['ok'] = bool(o.get('what') and o.get('who') and (o.get('until') or o['who'] == 'card') and ('only' not in o or o['only']['ok']))
+    if re.search(r'次の(?:自分|相手)?の?ターン(?:の)?終了時まで', s): o['until'] = 'nextEot'
+    elif re.search(r'ターン終了時まで|このターン|発動するターン|使用するターン', s): o['until'] = 'eot'
+    elif re.search(r'限り', s): o['until'] = 'whileOn'
+    m = re.search(r'(自分|相手|お互い(?:のプレイヤー)?|お互いに)は、?(.*)$', s)
+    if not m or re.search(r'対して|場合、|時、', s[:m.start()]): o['ok'] = False; return o   # 「…の発動に対して相手は…」: 그 발동에 대한 대응만 막는 것이라 턴 제약이 아니다
+    o['who'] = 'either' if m.group(1).startswith('お互い') else WHO[m.group(1)]
+    body = m.group(2)
+    for pat, what in LOCK_PRED:
+        mm = re.search(pat + '$', body)
+        if not mm: continue
+        o['what'] = what
+        if what == ['ss'] and mm.group(1): o['from'] = FROMZ[mm.group(1)]
+        obj = body[:mm.start()]
+        if what == ['act']:
+            kinds = [k for ja, k in (('モンスター', 'monster'), ('魔法', 'spell'), ('罠', 'trap')) if ja in obj]
+            rest = re.sub(r'モンスター|魔法|罠|カード|の?効果|[・、のをもは]|及び|しか', '', obj)
+            if rest: o['ok'] = False; return o     # 「…の効果で手札に加えたカード」처럼 더 좁은 범위는 여기서 다루지 않는다
+            if kinds: o['kinds'] = kinds
+            if 'しか' in obj: o['ok'] = False; return o
+            o['ok'] = bool(o.get('until')); return o
+        only = obj.endswith('しか')
+        obj = re.sub(r'しか$|[をはも]$', '', obj).strip('、')
+        if obj and obj not in ('モンスター',):
+            if what == ['battlePhase']: o['ok'] = False; return o
+            q = np(obj, names)
+            if not q['ok']: o['ok'] = False; o['rest'] = q.get('rest') or obj; return o
+            q.pop('ok', None)
+            o['only' if only else 'of'] = q
+        elif only: o['ok'] = False; return o
+        o['ok'] = bool(o.get('until')); return o
+    o['ok'] = False
     return o
 
 

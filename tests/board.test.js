@@ -158,6 +158,40 @@ const tests = {
     await click('[data-du="stepall"]'); await click('[data-du="mopt"]', 0); await zp();
     ok(await S(() => window.__duel.DU.p[0].mz.some(c => c && c.id === window.T.t.id)), '상대 묘지의 몬스터가 내 필드에 특수 소환됨');
   },
+  async '효과 정리 파일의 제약: 「발동 후, 턴 종료시까지 자신은 언데드족 몬스터밖에 특수 소환할 수 없다」 (검은 각성의 엘드릭시르)'() {
+    const z = await S(() => [...window.__ygo.DK.byKid.values()].filter(r => r.ct === 'monster' && r.race === '언데드족' && r.lv <= 4 && !/융합|싱크로|엑시즈|링크|의식/.test(window.__duel.duTypes({ id: -1, kid: r.kid }).join())).slice(0, 2).map(r => r.kid));
+    await setup(0, `T.sp = mk(15125, 0); T.z1 = mk(${z[0]}, 0); T.z2 = mk(${z[1]}, 0); T.b = mk(K.catsy, 0); T.hb = mk(K.pony, 0); DU.p[0].hand.push(T.sp, T.z2, T.hb); DU.p[0].deck.push(T.z1, T.b); DU.p[0].noList = false;`);
+    const lock = (k) => S((k) => { const D = window.__duel; return D.duLockCheck(0, 'ss', window.T[k], 'hand'); }, k);
+    ok((await lock('hb')).length === 0, '발동 전에는 야수족도 특수 소환에 제한 없음');
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp(); await click('[data-du="pass"]'); await click('[data-du="resolve"]');
+    ok((await steps()).filter(x => x.src === 'file').length >= 2, '특수 소환과 제약 적용이 모두 「파일」 단계', await steps());
+    await click('[data-du="stepall"]');
+    const can = await S(() => { const m = window.__duel.DUI.modal, T = window.T; return m && m.ok ? { z1: m.ok(T.z1), b: m.ok(T.b), z2: m.ok(T.z2), hb: m.ok(T.hb) } : null; });
+    ok(can && can.z1 && can.z2 && !can.b && !can.hb, '패 / 덱의 언데드족 몬스터만 고를 수 있음', can);
+    await click(`[data-du="mcard"][data-id="${await S(() => window.T.z1.id)}"]`); await click('[data-du="mdone"]');
+    if (await S(() => !!(window.__duel.DUI.modal && window.__duel.DUI.modal.type === 'choice'))) await click('[data-du="mopt"]', 0);
+    await zp();
+    ok(await S(() => { const c = window.__duel.DU.p[0].mz.find(c => c && c.id === window.T.z1.id); return !!c && c.pos === 'def'; }), '고른 언데드족이 수비 표시로 특수 소환됨');
+    ok(await S(() => window.__duel.DU.locks.some(k => k.lk && k.p === 0)), '제약이 구조와 함께 걸림', await S(() => window.__duel.DU.locks));
+    ok(/적용 중인 제한/.test((await lock('hb')).join()), '야수족 몬스터의 특수 소환은 제한에 걸림');
+    ok((await lock('z2')).length === 0, '언데드족 몬스터의 특수 소환은 걸리지 않음', await lock('z2'));
+    await S(() => { const D = window.__duel; D.DU.chain = []; D.DU.res = null; D.duEndTurnRaw(); });
+    ok((await lock('hb')).length === 0, '턴이 끝나면 제약이 풀림');
+  },
+  async '효과 정리 파일의 제약: 「이 카드를 발동하는 턴에, 자신은 몬스터를 특수 소환할 수 없다」 (전우의 맹세)'() {
+    await setup(0, `T.sp = mk(10965, 0); T.m = mk(K.catsy, 0); T.o = mk(K.pony, 1); DU.p[0].hand.push(T.sp, T.m); DU.p[1].mz[1] = T.o;`);
+    const pre = () => S(() => { const D = window.__duel; return D.duActCond(window.T.sp, D.duEffs(window.T.sp)[0], 0); });
+    ok((await pre()).length === 0, '이번 턴에 특수 소환한 적이 없으면 발동 조건에 걸리지 않음', await pre());
+    await S(() => window.__duel.duSpecial(window.T.m.id, 0, () => window.__duel.duAfter(false))); await click('[data-du="mopt"]', 0); await zp();
+    ok(/이미 했습니다/.test((await pre()).join()), '이번 턴에 이미 특수 소환했으면 발동할 수 없음', await pre());
+    await setup(0, `T.sp = mk(10965, 0); T.m = mk(K.catsy, 0); T.o = mk(K.pony, 1); DU.p[0].hand.push(T.sp, T.m); DU.p[1].mz[1] = T.o;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0));
+    for (let k = 0; k < 4; k++) { if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]'); await zp(); }   // 함정을 패에서 발동하는 것은 테스트 편의 (경고를 넘김)
+    if (await S(() => !!window.__duel.DUI.pick)) await click(await card('o'));
+    for (let k = 0; k < 2; k++) { if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]'); }
+    ok(await S(() => window.__duel.DU.chain.length === 1), '발동됨', await S(() => [window.__duel.DUI.modal && (window.__duel.DUI.modal.lines || window.__duel.DUI.modal.title), window.__duel.DUI.pick && window.__duel.DUI.pick.title, !!window.__duel.DUI.zpick, window.__duel.DUI.msgs.slice(-2)]));
+    ok(/적용 중인 제한/.test((await S(() => window.__duel.duLockCheck(0, 'ss', window.T.m, 'hand'))).join()), '발동하는 순간부터(처리 전에도) 특수 소환 제약이 걸림');
+  },
   async '효과 정리 파일: 듀얼 중 1번 제한은 턴이 바뀌어도 유지'() {
     const pickKid = await S(() => { const D = window.__duel; for (const [kid, c] of Object.entries(D.fx)) { const i = c.effs.findIndex(e => e.limit && e.limit.per === 'duel' && e.kind === 'ignition' && e.zone === 'field' && !e.cost && !e.target && !(e.when || []).some(w => w.t !== 'phase')); if (i >= 0 && window.__ygo.DK.byKid.get(+kid) && window.__ygo.DK.byKid.get(+kid).ct === 'monster') return +kid; } return null; });
     ok(!!pickKid, '듀얼 중 1번인 기동 효과가 있는 몬스터를 파일에서 찾음', pickKid);

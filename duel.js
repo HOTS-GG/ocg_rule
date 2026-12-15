@@ -207,7 +207,8 @@ function duJudge(extra) {
   return duBridge(links, out, DU.ev, () => { const vo = validateOut(); CH._vo = vo; const v = validateChain(vo); const sim = simulate(v); return { v, sim, links }; });
 }
 // 보드에서 일어난 일(소환·파괴·묘지로 등)로 유발되는 효과를 찾아 우선권 순서로 정리
-function duEv(type, c, x) { if (c && c.kid && type === 'summon') { try { duRuleEv({ ev: 'summon', cid: c.id, flip: !!(x && (x.sub === 'flip' || x.flipOnly)) }); } catch (e) {} } if (!c || !c.kid) return; (DUI.evq = DUI.evq || []).push(Object.assign({ type, cid: c.id }, x || {})); }
+function duEv(type, c, x) { if (c && c.kid && type === 'summon' && DU && !(x && x.flipOnly)) { const sub = x && x.sub; (DU.slog = DU.slog || []).push({ cid: c.id, kid: c.kid, p: c.ctrl, kind: sub === 'special' ? 'ss' : sub === 'flip' ? 'flip' : 'ns', from: c.fromZ || null, turn: DU.turnNo }); }
+  if (c && c.kid && type === 'summon') { try { duRuleEv({ ev: 'summon', cid: c.id, flip: !!(x && (x.sub === 'flip' || x.flipOnly)) }); } catch (e) {} } if (!c || !c.kid) return; (DUI.evq = DUI.evq || []).push(Object.assign({ type, cid: c.id }, x || {})); }
 function duTrigScan(phaseOnly) {
   const evq = DUI.evq || []; DUI.evq = [];
   if (!evq.length && !phaseOnly) return;
@@ -376,6 +377,7 @@ function duSetPhase(ph) {
   const idx = (x) => DU_PH.findIndex(a => a[0] === x);
   if (idx(ph) < idx(DU.phase)) { duMsg('err', '이미 지난 페이즈로는 돌아갈 수 없습니다. 실수였다면 「되돌리기」를 쓰세요.'); duAfter(false); return; }
   if (ph === 'battle' && DU.turnNo === 1) { duMsg('err', '선공 첫 턴에는 배틀 페이즈를 실행할 수 없습니다.'); duAfter(false); return; }
+  { const bl = ph === 'battle' ? DU.locks.find(k => k.p === DU.turn && k.lk && k.lk.what.includes('battlePhase')) : null; if (bl) { duMsg('err', `배틀 페이즈를 실행할 수 없습니다 (${bl.src || '효과'}): ${bl.text}`); duAfter(false); return; } }
   if (ph === 'main2' && DU.phase !== 'battle') { duMsg('err', '메인 페이즈 2는 배틀 페이즈를 실행한 턴에만 있습니다.'); duAfter(false); return; }
   duSnap();
   if (DU.phase === 'battle' && ph !== 'battle') duBattleEnd();
@@ -409,7 +411,7 @@ function duEndTurn() {
   DU.locks = DU.locks.filter(k => k.until === 'duel' || (k.until === 'next' && k.turn === DU.turnNo));
   if (DU.phase === 'battle') duBattleEnd();
   DU.tb = 0; DU.atkN = 0; DU.atkT = {}; DUI.rules = [];
-  DU.turn = duOther(DU.turn); DU.turnNo++; DU.tlog = []; DU.ns = 0; DU.used = {}; DU.atkd = {}; DU.posd = {}; DU.battle = null; DU.ev = null; DUI.trig = [];
+  DU.turn = duOther(DU.turn); DU.turnNo++; DU.tlog = []; DU.slog = []; DU.ns = 0; DU.used = {}; DU.atkd = {}; DU.posd = {}; DU.battle = null; DU.ev = null; DUI.trig = [];
   duLog(`──── ${DU.turnNo}턴: ${duPN(DU.turn)}의 턴 ────`);
   DU.phase = 'draw'; DUI.undo.push(DUI.undo.pop());
   duLog('드로우 페이즈 시작.');
@@ -633,6 +635,8 @@ function duWhenTest(w, c, p) {
   }
   return null;
 }
+// 발동하는 턴 전체에 걸리는 제약 (「이 효과를 발동하는 턴에, 자신은 …할 수 없다」)
+const duActLocks = (d) => (d && d.steps || []).flatMap(st => st.acts).map(a => a.lock).filter(lk => lk && lk.ok && lk.since === 'actTurn' && lk.who !== 'card');
 // 듀얼 중 N번 제한의 기록 키 (턴이 바뀌어도 지워지지 않는다)
 const duDuelKey = (c, e, d) => d.limit.scope === 'card' ? `D:${c.id}:${d.key}` : `D:${duName(c)}:${d.limit.group === '*' ? '*' : Array.isArray(d.limit.group) ? d.limit.group.join('') : d.key}`;
 // 발동 조건 중 「지금 필드가 어떤 상태인가」를 따지는 것. 정리 파일에 있으면 그것으로, 없거나 읽지 못한 부분은 카드 문장으로 따진다
@@ -640,6 +644,12 @@ function duActCond(c, e, p) {
   const out = [], d = duDef(c, e), head = (String(e.text || '').replace(/^[①-⑳]\s*[:：]\s*/, '').match(/^([\s\S]*?)(?:발동할 수 있다|발동한다)/) || [])[1] || '';
   if (d) {
     for (const k of d.cost || []) if (k.act === 'detach' && (c.mats || []).length < (k.n || 1)) out.push(`코스트로 제거할 엑시즈 소재가 부족합니다 (필요 ${k.n || 1}개, 지금 ${(c.mats || []).length}개).`);
+    for (const lk of duActLocks(d)) {
+      const me = lk.who === 'opp' ? duOther(p) : p;
+      const bad = (DU.slog || []).filter(t => t.turn === DU.turnNo && t.p === me && lk.what.includes(t.kind) && (!lk.from || lk.from === t.from) && (lk.only ? duNpOk(lk.only, { c: { id: t.cid, kid: t.kid, own: me, ctrl: me, face: 'up', pos: 'atk' }, z: 'mz' }, me, null) === false : lk.of ? duNpOk(lk.of, { c: { id: t.cid, kid: t.kid, own: me, ctrl: me, face: 'up', pos: 'atk' }, z: t.from || 'mz' }, me, c) === true : true));
+      if (bad.length) out.push(`이 효과를 발동하는 턴에는 할 수 없는 행동을 이번 턴에 이미 했습니다: 「${duName({ kid: bad[0].kid })}」 ${bad[0].kind === 'ns' ? '일반 소환' : '특수 소환'}.`);
+      if (lk.what.includes('battlePhase') && DU.turn === me && (DU.phase === 'battle' || DU.phase === 'main2' || DU.phase === 'end')) out.push('이 효과를 발동하는 턴에는 배틀 페이즈를 실행할 수 없는데, 이번 턴에 이미 배틀 페이즈를 실행했습니다.');
+    }
     if (d.limit && d.limit.per === 'duel' && ((DU.usedD || {})[duDuelKey(c, e, d)] || 0) >= d.limit.n) out.push(`이 효과는 듀얼 중 ${d.limit.n}번만 쓸 수 있고, 이미 사용했습니다.`);
     for (const w of d.when || []) { let r = null; try { r = duWhenTest(w, c, p); } catch (er) {} if (r) out.push('발동 조건을 만족하지 않습니다: ' + r); }
     if (!(d.when || []).some(w => !w.ok)) return out;
@@ -707,6 +717,7 @@ function duActivate(id, effIdx, opt = {}) {
         l.costB.forEach(cid => { duSend(cid, (l.costHow && l.costHow[cid]) || { banish: 'banish', discard: 'discard', release: 'release', deck: 'deck', gy: 'send' }[cost.type] || 'send', { by: p }); DU.baseDirty = true; });
       }
       if (key) DU.used[key] = true;
+      { const dd = duDef(c, e); for (const st of (dd && dd.steps) || []) for (const a of st.acts) { const lk = a.lock; if (lk && lk.ok && lk.since === 'actTurn' && lk.who !== 'card' && lk.until === 'eot') (lk.who === 'either' ? [0, 1] : [lk.who === 'opp' ? duOther(p) : p]).forEach(q => DU.locks.push({ p: q, text: st.ko || '이 효과를 발동하는 턴의 제약', turn: DU.turnNo, until: 'eot', src: duName(c), lk, cid: c.id })); } }
       { const dd = duDef(c, e); if (dd && dd.limit && dd.limit.per === 'duel') { DU.usedD = DU.usedD || {}; const dk = duDuelKey(c, e, dd); DU.usedD[dk] = (DU.usedD[dk] || 0) + 1; } }
       if (l.tg.length) c.tgt = l.tg.slice();
       if (/이 효과를 발동(?:할 경우|하는 턴)[^.]*이 카드는 공격(?: 선언)?할 수 없다/.test(e.text)) c.noAtkT = DU.turnNo;
@@ -910,6 +921,7 @@ function duSteps() {
     // 그 밖의 문장은 아래에서 예전처럼 카드 문장을 읽어 처리한다.
     const fdef = !l.synth && c && !DUI.noFile ? duDef(c, e) : null, fnorm = (t) => String(t || '').replace(/[\s.。,，、]/g, '');
     const fmap = new Map(); if (fdef) for (const st of fdef.steps || []) if (st.fx && st.ko) fmap.set(fnorm(st.ko), st);
+    const fLock = new Map(); if (fdef) for (const st of fdef.steps || []) if (st.ko) { const a = st.acts.find(y => y.lock && y.lock.ok); if (a && st.acts.length === 1) fLock.set(fnorm(st.ko), a.lock); }
     const rSents = r.split(/(?<=[가-힣)\]"][.。])\s+/), fUse = new Map(); for (const s0 of rSents) { const st = fmap.get(fnorm(s0)); if (st) fUse.set(s0, st); }
     const FX_MV = { destroy: 'destroy', discard: 'discard', send: 'gy', banish: 'banish', bounce: 'hand', add: 'hand', todeck: 'deck', ss: 'summon' }, fKinds = new Set();
     for (const st of fUse.values()) for (const a of st.acts) if (!a.passive && a.obj && (a.obj.self || a.obj.ref)) fKinds.add(FX_MV[a.v]);
@@ -1136,6 +1148,10 @@ function duSteps() {
           if (duIsMon(t.c)) duZoneAsk(t.c, p, 'mz', (zn) => { duMove(x, zn ? zn.z : 'mz', { p, i: zn ? zn.i : undefined, face: 'down', pos: 'def' }); go(i + 1); });
           else if ((duRow(t.c.kid) || {}).prop === 'field') { duMove(x, 'fz', { p, face: 'down', pos: 'def' }); go(i + 1); }
           else duPutST(x, p, { face: 'down', pos: 'def' }, () => go(i + 1)); }; go(0); }, null, duPickSpec(s, /(?:자신(?:의)? (?:필드|마법 & 함정 존)에 )?세트(?:한다|하고)/)), false);
+      { const lk = fLock.get(fnorm(s));
+        if (lk && lk.since !== 'actTurn') { const U = { eot: 'eot', nextEot: 'next' }[lk.until]; if (U) { add(`제한 적용 (${lk.who === 'either' ? '양쪽' : duPN(lk.who === 'opp' ? op : p)}): ${s.trim().slice(0, 60)}`, (next) => { (lk.who === 'either' ? [p, op] : [lk.who === 'opp' ? op : p]).forEach(q => DU.locks.push({ p: q, text: s.trim(), turn: DU.turnNo, until: U, src: l.name, lk, cid: l.cid })); next(); }); list[list.length - 1].src = 'file'; continue; } }
+        if (lk && lk.since === 'actTurn') continue;   // 발동할 때 이미 걸었다
+      }
       if (/할 수 없다/.test(s) && /이 턴|턴 종료시까지|이 효과의 발동 후/.test(s)) { const q = /^[^,，]*상대는|상대는/.test(s) && !/자신은/.test(s) ? op : p; add(`제한 적용 (${duPN(q)}): ${s.trim().slice(0, 60)}`, (next) => { DU.locks.push({ p: q, text: s.trim(), turn: DU.turnNo, until: 'eot', src: l.name }); next(); }); }
     }
     // 장착 마법: 대상 몬스터에 장착
@@ -1402,6 +1418,18 @@ function duLockCheck(p, act, c, from) {
   const zoneOk = (t) => !((/엑스트라 덱에서/.test(t) && from !== 'extra') || (/(?<!엑스트라 )덱에서/.test(t) && from !== 'deck') || (/묘지에서/.test(t) && from !== 'gy') || (/패에서/.test(t) && from !== 'hand'));
   for (const k of DU.locks.concat(duAuras().locks)) {
     if (k.p !== p) continue;
+    if (k.lk) {
+      // 효과 정리 파일에서 온 제약: 누구에게 · 무엇을 · 예외(밖에) / 범위가 구조로 적혀 있다
+      const lk = k.lk, w = { ss: 'ss', ns: 'ns', set: 'set', act: 'act', attack: 'attack' }[act];
+      if (!lk.what.includes(w)) continue;
+      if (lk.from && lk.from !== from) continue;
+      let hitS = true; const x = { c, z: from };
+      if (w === 'act' && lk.kinds) hitS = lk.kinds.includes(row.ct);
+      else if (lk.only) hitS = duNpOk(lk.only, x, p, null) === false;
+      else if (lk.of) hitS = duNpOk(lk.of, x, p, k.cid != null ? { id: k.cid } : null) === true;
+      if (hitS) out.push(`적용 중인 제한에 걸립니다 (${k.src || '효과'}): ${k.text}`);
+      continue;
+    }
     const t = k.text; let hit = false, m;
     const only = (re) => { const mm = t.match(re); if (!mm) return null; const pr = duPred(strip(mm[1])); return pr.n ? !pr(c) : true; };
     const filt = (re) => { const mm = t.match(re); if (!mm) return true; const pr = duPred(strip(mm[1])); return pr.n ? pr(c) : true; };
