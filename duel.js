@@ -2251,6 +2251,8 @@ function duAuras() {
       if ((sp.type === 'stat') !== (pass === 'stat')) return;
       if (sp.acc || sp.after || sp.matGrant || sp.sumGrant) return;
       if ((asTrapOnly || sp.asTrap) && asTrapOnly !== !!sp.asTrap) return;
+      // 장착 카드로 취급되어 장착된 몬스터: 몬스터로서의 지속 효과는 적용되지 않고, 장착 카드일 때의 효과(「장착 몬스터는 …」 등)만 적용된다
+      if (x.z === 'st' && duIsMon(src) && !src.pz && !!src.eq && sp.scope !== 'equip' && !/장착/.test(sp.text || '')) return;
       if (sp.type === 'lock') { if (on !== false) applied.add(src.id + ':' + idx); if (on !== false) (sp.who === 'both' ? [0, 1] : [sp.who === 'self' ? p : duOther(p)]).forEach(q => locks.push({ p: q, text: sp.text, src: duName(src), cont: true })); return; }
       if (sp.manual ? !on : on === false) return;
       if (sp.cfn && on !== true && !sp.cfn(src, p)) return;
