@@ -554,14 +554,35 @@ function duTurnCond(c, e, p) {
   const hit = (DU.tlog || []).some(t => t.turn === DU.turnNo && how.includes(t.how) && (!ff || t.fromField) && (!up || t.up) && (!mine || (t.fromField ? t.ctrl : t.own) === p) && (!theirs || (t.fromField ? t.ctrl : t.own) !== p) && (!mon || duIsMon({ id: -1, kid: t.kid })) && (!pr.n || pr({ id: -1, kid: t.kid })));
   return hit ? null : `이 턴에 아직 조건이 되는 일이 일어나지 않았습니다: ${m[0].trim()}`;
 }
+// 발동 조건 중 「지금 필드가 어떤 상태인가」를 따지는 것: 「이 카드가 장착 카드를 장착하고 있을 경우에」 같은 조건 절과, 이 카드의 엑시즈 소재를 제거하는 코스트
+function duActCond(c, e, p) {
+  const out = [], head = (String(e.text || '').replace(/^[\u2460-\u2473]\s*[:：]\s*/, '').match(/^([\s\S]*?)(?:발동할 수 있다|발동한다)/) || [])[1] || '';
+  if (!head) return out;
+  const dm = head.match(/이 카드의 엑시즈 소재를 (\d+)개 제거하고/);
+  if (dm && (c.mats || []).length < +dm[1]) out.push(`코스트로 제거할 엑시즈 소재가 부족합니다 (필요 ${dm[1]}개, 지금 ${(c.mats || []).length}개).`);
+  for (const cl0 of head.split(/[,，、]\s*/)) {
+    const cl = cl0.trim().replace(/에$/, '');
+    // 어디에 있는지는 발동 위치 검사에서 이미 따지므로, 여기서는 장착 · 엑시즈 소재 상태만 본다
+    if (!/^이 카드가 [^.。]*(?:장착|엑시즈 소재)[^.。]*(?:있을|않을) 경우$/.test(cl)) continue;
+    let fn = null; try { fn = duCondC(cl); } catch (er) {}
+    if (!fn && /^이 카드가 [^,]*장착되어 있을 경우$/.test(cl)) fn = (src) => !!src.eq;
+    if (!fn) continue;
+    let ok = true; try { ok = !!fn(c, p); } catch (er) {}
+    if (!ok) out.push(`발동 조건을 만족하지 않습니다: ${cl}`);
+  }
+  return out;
+}
 function duCanAct(c, effIdx) {
   const f = duFind(c.id); if (!f) return { ok: false, why: ['카드를 찾을 수 없습니다.'] };
   const p = duOnField(f.z) ? c.ctrl : c.own, e = duEffs(c)[effIdx]; if (!e) return { ok: false, why: [] };
   const chk = duActPre(c, f, p, e, effIdx, {});
   { let tc = null; try { tc = duTurnCond(c, e, p); } catch (er) {} if (tc) chk.err.push(tc); }
+  try { chk.err.push(...duActCond(c, e, p)); } catch (er) {}
   if (chk.err.length) return { ok: false, why: chk.err };
   const l = { uid: -1, cid: c.id, kid: c.kid, p, eff: effIdx, isAct: !!e.isAct, tg: [], costB: [], costK: [], zone: { hand: 'hand', gy: 'gy', ban: 'banished' }[f.z] || 'field', wasSet: duOnField(f.z) && c.face === 'down', setTurn: duOnField(f.z) && c.face === 'down' && c.turn === DU.turnNo, label: e.label, name: duName(c) };
   const j = duJudge(l), r = j && j.v ? j.v[j.v.length - 1] : null, errs = r ? r.err.map(duFixMsg).filter(Boolean) : [];
+  // 대응해서 발동하는 효과인데 체인이 비어 있고, 아직 체인에 올리지 않은 유발 효과가 기다리고 있는 경우: 무엇부터 해야 하는지 알려 준다
+  if (!DU.chain.length && errs.some(x => /체인 1로는 발동할 수 없습니다/.test(x))) { const w = DUI.trig.filter(t => !t.missed).map(t => { const y = duFind(t.cid); return y ? `「${duName(y.c)}」 ${t.label}` : null; }).filter(Boolean); if (w.length) errs.unshift(`먼저 「유발된 효과」에서 ${w.join(' · ')}을(를) 체인에 올리세요. 그 효과가 발동된 뒤에 이 효과로 대응할 수 있습니다.`); }
   return { ok: !errs.length, why: errs };
 }
 function duActivate(id, effIdx, opt = {}) {
@@ -571,6 +592,7 @@ function duActivate(id, effIdx, opt = {}) {
   const row = duRow(c.kid) || {}, isST = row.ct !== 'monster';
   const chk = duActPre(c, f, p, e, effIdx, opt), key = duOptKey(c, e);
   { let tc = null; try { tc = duTurnCond(c, e, p); } catch (er) {} if (tc) chk.err.push(tc); }
+  try { chk.err.push(...duActCond(c, e, p)); } catch (er) {}
   const l = { uid: DU.seq++, cid: c.id, kid: c.kid, p, eff: effIdx, isAct: !!e.isAct, tg: [], costB: [], costK: [], zone: { hand: 'hand', gy: 'gy', ban: 'banished' }[f.z] || 'field',
     wasSet: duOnField(f.z) && c.face === 'down', setTurn: duOnField(f.z) && c.face === 'down' && c.turn === DU.turnNo, segoc: !!opt.segoc, label: e.label, name: duName(c) };
   const cost = costSpec(e), spec = targetSpec(e);
