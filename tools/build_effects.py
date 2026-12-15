@@ -266,6 +266,11 @@ def event_parse(s, names):
         if ja in v: cause = c; v = v.replace(ja, '', 1); break
     d = {}
     if cause: d['cause'] = cause
+    # 용도: 「S素材として」「融合召喚の素材となって」 — 출발지는 묻지 않고, 무엇에 쓰여서 갔는지만 적는다
+    mu = re.match(r'(融合|S|シンクロ|X|エクシーズ|L|リンク|儀式)(?:召喚の)?素材(?:として|となって?|になって?|とされて)', v)
+    if mu:
+        d['as'] = {'融合': 'fusion', 'S': 'synchro', 'シンクロ': 'synchro', 'X': 'xyz', 'エクシーズ': 'xyz', 'L': 'link', 'リンク': 'link', '儀式': 'ritual'}[mu.group(1)] + 'Material'
+        v = v[mu.end():]
     # 소환
     mm = re.fullmatch(r'(%s)(?:に成功)?(?:した|された|されて)' % SUMRE, v)
     if mm: d.update({'ev': 'summon', 'how': SUMMON[mm.group(1)]}); return fin(sub, d)
