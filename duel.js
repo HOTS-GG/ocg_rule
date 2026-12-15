@@ -531,8 +531,11 @@ function duActPre(c, f, p, e, effIdx, opt = {}) {
     else if (!onF) chk.err.push(`${DU_ZKO[f.z]}에 있는 카드는 발동할 수 없습니다.`);
   } else {
     // 그 효과가 발동되는 위치에 카드가 있어야 한다
-    const z = actZone(duM(c.kid), e), cur = { hand: 'hand', gy: 'gy', ban: 'banished', deck: 'deck', extra: 'extra' }[f.z] || 'field';
-    const okz = e.faqLoc === 'handgy' ? ['hand', 'gy'] : [z];
+    // 발동 위치: 공식 FAQ 에서 읽은 값이 있으면 그것, 없으면 효과 정리 파일, 그것도 없으면 카드 문장
+    // 문장에서 읽은 위치가 「필드」(달리 적힌 게 없을 때의 기본값)이면 정리 파일의 위치를 쓴다. 둘이 서로 다른 위치를 가리키면
+    // 「묘지로 보내졌을 경우 또는 제외되었을 경우」처럼 위치가 둘인 효과일 수 있으므로 어느 쪽이든 받아들인다.
+    const dz = duDef(c, e), tz = actZone(duM(c.kid), e), z = e.faqLoc || !dz || tz === dz.zone ? tz : tz === 'field' || tz === 'unknown' ? dz.zone : tz, cur = { hand: 'hand', gy: 'gy', ban: 'banished', deck: 'deck', extra: 'extra' }[f.z] || 'field';
+    const okz = e.faqLoc === 'handgy' ? ['hand', 'gy'] : dz && !e.faqLoc && tz !== dz.zone && tz !== 'field' && tz !== 'unknown' ? [tz, dz.zone] : [z];
     if (z !== 'unknown' && !okz.includes(cur)) chk.err.push(`이 효과는 ${okz.map(y => DU_AZKO[y] || y).join(' / ')}에서 발동하는 효과입니다. 지금 이 카드는 ${DU_ZKO[f.z]}에 있습니다.`);
     else if (onF && c.face === 'down') chk.err.push('뒷면 표시 카드의 효과는 발동할 수 없습니다.');
     else if (onF && f.z === 'st' && row.ct === 'monster' && !c.pz) chk.err.push('마법 & 함정 존에 놓여 있는 몬스터 카드입니다. 몬스터 효과는 몬스터 존에 있을 때 발동합니다.');
@@ -616,7 +619,9 @@ function duWhenTest(w, c, p) {
     }
     return null;
   }
-  if (w.t === 'happened' && w.ev === 'move') {
+  if (w.t === 'happened' && w.ev === 'move' && (w.window || 'thisTurn') === 'thisTurn') {
+    // at: 실제로 발동하는 시점 (없으면 그 턴 안이면 언제든)
+    if (w.at) { const ph = { main: ['main1', 'main2'] }[w.at.phase] || [w.at.phase]; if (!ph.includes(DU.phase)) return `${PHASE_KO[ph[0]] || w.at.phase}에 발동하는 효과입니다.`; if (w.at.turn === 'self' && DU.turn !== p) return '자신 턴에만 발동할 수 있습니다.'; if (w.at.turn === 'opp' && DU.turn === p) return '상대 턴에만 발동할 수 있습니다.'; }
     // 「…가 …된 턴에」: 이번 턴의 이동 기록에서 찾는다
     const hows = { bounce: ['hand'], add: ['hand'], destroy: ['destroy'], send: ['send', 'destroy', 'release', 'discard'], banish: ['banish'], release: ['release'], discard: ['discard'], todeck: ['deck', 'deckB'] }[w.how]; if (!hows) return null;
     if (w.turn === 'self' && DU.turn !== p) return '자신 턴에만 발동할 수 있습니다.';
@@ -658,7 +663,7 @@ function duCanAct(c, effIdx) {
   const f = duFind(c.id); if (!f) return { ok: false, why: ['카드를 찾을 수 없습니다.'] };
   const p = duOnField(f.z) ? c.ctrl : c.own, e = duEffs(c)[effIdx]; if (!e) return { ok: false, why: [] };
   const chk = duActPre(c, f, p, e, effIdx, {});
-  { let tc = null; const dd = duDef(c, e); try { if (!(dd && (dd.when || []).some(w => w.ok && w.t === 'happened' && w.ev === 'move'))) tc = duTurnCond(c, e, p); } catch (er) {} if (tc) chk.err.push(tc); }
+  { let tc = null; const dd = duDef(c, e); try { if (!(dd && (dd.when || []).some(w => w.ok && w.t === 'happened' && w.ev === 'move' && (w.window || 'thisTurn') === 'thisTurn'))) tc = duTurnCond(c, e, p); } catch (er) {} if (tc) chk.err.push(tc); }
   try { chk.err.push(...duActCond(c, e, p)); } catch (er) {}
   if (chk.err.length) return { ok: false, why: chk.err };
   const l = { uid: -1, cid: c.id, kid: c.kid, p, eff: effIdx, isAct: !!e.isAct, tg: [], costB: [], costK: [], zone: { hand: 'hand', gy: 'gy', ban: 'banished' }[f.z] || 'field', wasSet: duOnField(f.z) && c.face === 'down', setTurn: duOnField(f.z) && c.face === 'down' && c.turn === DU.turnNo, label: e.label, name: duName(c) };
@@ -673,7 +678,7 @@ function duActivate(id, effIdx, opt = {}) {
   if (!e) { duMsg('err', `「${duName(c)}」에는 발동하는 효과가 없습니다.`); duAfter(false); return; }
   const row = duRow(c.kid) || {}, isST = row.ct !== 'monster';
   const chk = duActPre(c, f, p, e, effIdx, opt), key = duOptKey(c, e);
-  { let tc = null; const dd = duDef(c, e); try { if (!(dd && (dd.when || []).some(w => w.ok && w.t === 'happened' && w.ev === 'move'))) tc = duTurnCond(c, e, p); } catch (er) {} if (tc) chk.err.push(tc); }
+  { let tc = null; const dd = duDef(c, e); try { if (!(dd && (dd.when || []).some(w => w.ok && w.t === 'happened' && w.ev === 'move' && (w.window || 'thisTurn') === 'thisTurn'))) tc = duTurnCond(c, e, p); } catch (er) {} if (tc) chk.err.push(tc); }
   try { chk.err.push(...duActCond(c, e, p)); } catch (er) {}
   const l = { uid: DU.seq++, cid: c.id, kid: c.kid, p, eff: effIdx, isAct: !!e.isAct, tg: [], costB: [], costK: [], zone: { hand: 'hand', gy: 'gy', ban: 'banished' }[f.z] || 'field',
     wasSet: duOnField(f.z) && c.face === 'down', setTurn: duOnField(f.z) && c.face === 'down' && c.turn === DU.turnNo, segoc: !!opt.segoc, label: e.label, name: duName(c) };

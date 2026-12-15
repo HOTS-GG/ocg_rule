@@ -100,6 +100,15 @@ const tests = {
     ok(!/조건에 맞는 카드/.test(String((await btn('sp'))['①'])), '스페어 제넥스 ①: 터빈 제넥스가 나오면 이 조건을 통과', await btn('sp'));
     ok(/존재하면 발동할 수 없습니다/.test((await btn('sc'))['①']), '스칼라마리온 ①: 세트된 카드가 있으면 꺼짐 (무슨 카드인지 몰라도)', await btn('sc'));
   },
+  async '효과 정리 파일: 「…된 턴의 엔드 페이즈에」 — 자격(그 턴에 일어난 일)과 발동 시점(엔드 페이즈)'() {
+    // XX－세이버 다크 소울 ①: 필드에서 묘지로 보내진 턴의 엔드 페이즈에
+    await setup(0, `T.old = mk(9031, 0); T.now = mk(9031, 0); DU.p[0].gy.push(T.old); DU.p[0].mz[1] = T.now;`);
+    await S(() => { const D = window.__duel; D.duSend(window.T.now.id, 'send', { by: 0 }); D.duAfter(false); });
+    ok(/엔드 페이즈/.test((await btn('now'))['①']), '이번 턴에 묘지로 갔어도 메인 페이즈에는 꺼짐', await btn('now'));
+    await S(() => window.__duel.duSetPhaseRaw('end'));
+    ok(!/조건|페이즈에 발동/.test(String((await btn('now'))['①'])), '엔드 페이즈가 되면 이 조건을 통과', await btn('now'));
+    ok(/아직 조건이 되는 일이/.test((await btn('old'))['①']), '이전부터 묘지에 있던 같은 카드는 엔드 페이즈에도 꺼짐', await btn('old'));
+  },
   async '효과 정리 파일: 듀얼 중 1번 제한은 턴이 바뀌어도 유지'() {
     const pickKid = await S(() => { const D = window.__duel; for (const [kid, c] of Object.entries(D.fx)) { const i = c.effs.findIndex(e => e.limit && e.limit.per === 'duel' && e.kind === 'ignition' && e.zone === 'field' && !e.cost && !e.target && !(e.when || []).some(w => w.t !== 'phase')); if (i >= 0 && window.__ygo.DK.byKid.get(+kid) && window.__ygo.DK.byKid.get(+kid).ct === 'monster') return +kid; } return null; });
     ok(!!pickKid, '듀얼 중 1번인 기동 효과가 있는 몬스터를 파일에서 찾음', pickKid);

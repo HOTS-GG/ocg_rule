@@ -75,7 +75,7 @@ def np1(s, names):
         return m
     # 이 카드 / 이 카드 이외
     if take(r'このカード以外の?', lambda m: o.__setitem__('other', True)): pass
-    elif take(r'(?:フィールドの|墓地の|手札の|自分フィールドの)?このカード(?!名)', lambda m: o.__setitem__('self', True)): pass
+    elif take(r'このカード(?!名)', lambda m: o.__setitem__('self', True)): pass   # 「フィールドのこのカード」 의 위치는 아래에서 따로 읽는다
     take(r'他の', lambda m: o.__setitem__('other', True))
     # 이름 제외: 「X」以外の
     def ex(m): o.setdefault('exceptNames', []).extend(names[int(i)] for i in re.findall(r'「(\d+)」', m.group(0)))
@@ -145,6 +145,7 @@ def np1(s, names):
 # ---------------------------------------------------------------- 발동 조건
 PH = {'ドローフェイズ': 'draw', 'スタンバイフェイズ': 'standby', 'メインフェイズ1': 'main1', 'メインフェイズ2': 'main2', 'メインフェイズ': 'main',
       'バトルフェイズ': 'battle', 'エンドフェイズ': 'end', 'ダメージステップ': 'damage', 'ターン': None}
+PHASES = 'メインフェイズ1|メインフェイズ2|メインフェイズ|バトルフェイズ|エンドフェイズ|スタンバイフェイズ|ドローフェイズ'
 WHO = {'自分・相手': 'either', 'お互い': 'either', '自分': 'self', '相手': 'opp', '': 'either'}
 SUMMON = {'召喚・特殊召喚': ['ns', 'ss'], '召喚・反転召喚・特殊召喚': ['ns', 'flip', 'ss'], '召喚・反転召喚': ['ns', 'flip'], '反転召喚・特殊召喚': ['flip', 'ss'],
           '通常召喚': ['ns'], '特殊召喚': ['ss'], '反転召喚': ['flip'], 'アドバンス召喚': ['adv'], '融合召喚': ['fusion'], 'S召喚': ['synchro'], 'シンクロ召喚': ['synchro'],
@@ -186,11 +187,29 @@ def cond_parse1(ja0):
         if m.group(3) in ('開始時', '終了時'): o['at'] = 'start' if m.group(3) == '開始時' else 'end'
         if m.group(4): o['n'] = int(m.group(4))
         return o
-    # 이 턴에 그런 일이 있었는가: 「…が手札に戻った自分・相手ターンに」
+    # 다음 페이즈: 「次の(自分)スタンバイフェイズに」 — 자격은 지금 생기고, 발동은 다음 그 페이즈
+    m = re.fullmatch(r'次の(自分・相手|自分|相手)?の?(?:ターンの)?(%s)(開始時|終了時)?に' % PHASES, s)
+    if m:
+        o = {'t': 'phase', 'turn': WHO[m.group(1) or ''], 'phase': [PH[m.group(2)]], 'window': 'next'}
+        if m.group(3): o['at'] = 'start' if m.group(3) == '開始時' else 'end'
+        return o
+    # 일어난 일 + 발동 시점: 「…が墓地へ送られたターンのエンドフェイズに」「…が除外された次のターンのスタンバイフェイズに」「…が戦闘を行ったバトルフェイズ終了時に」
+    #   window = 자격이 유효한 기간, at = 실제로 발동하는 시점
+    m = re.fullmatch(r'(.+?た)(次の)?(自分・相手|自分|相手)?の?ターンの(%s)(開始時|終了時)?に' % PHASES, s) or re.fullmatch(r'(.+?た)()()(バトルフェイズ|ダメージステップ)(開始時|終了時)に', s)
+    if m:
+        ev = event_parse(m.group(1) + '場合', names)
+        if ev:
+            same = not m.group(2) and not s[m.end(1):].startswith(('次', '自', '相', 'の', 'タ'))
+            ev.update({'t': 'happened', 'window': 'nextTurn' if m.group(2) else 'thisBattlePhase' if same and m.group(4) == 'バトルフェイズ' else 'thisBattle' if same else 'thisTurn'})
+            at = {'phase': PH[m.group(4)]}
+            if m.group(5): at['at'] = 'start' if m.group(5) == '開始時' else 'end'
+            if m.group(3): at['turn'] = WHO[m.group(3)]
+            ev['at'] = at; ev.pop('timing', None); return ev
+    # 이 턴에 그런 일이 있었는가: 「…が手札に戻った自分・相手ターンに」 — 그 턴 안이면 언제든
     m = re.fullmatch(r'(.+?)(た)(自分・相手|自分|相手)?ターンに', s)
     if m:
         ev = event_parse(m.group(1) + 'た場合', names)
-        if ev: ev.update({'t': 'happened', 'turn': WHO[m.group(3) or '']}); ev.pop('timing', None); return ev
+        if ev: ev.update({'t': 'happened', 'window': 'thisTurn', 'turn': WHO[m.group(3) or '']}); ev.pop('timing', None); return ev
     # 상태: 「…が…に存在する場合」
     m = re.fullmatch(r'(.+?)が(.+?)に(?:表側表示で)?(存在する|存在しない|存在し)(?:場合|限り|時)に?', s)
     if m:
@@ -253,7 +272,7 @@ def event_parse(s, names):
             rest = g
             for ja, _ in ZONES: rest = rest.replace(ja, '')
             rest = re.sub(r'モンスター|魔法|罠|カード|[の・及びまたは、]', '', rest)
-            if zs: o['at'] = zs
+            if zs: o['where'] = zs   # 어디에 있는 카드의 효과인가
             if kinds: o['kinds'] = kinds
             if rest: q = np(g, names); o['of'] = q; o['ok'] = q['ok']
         return out(o)
@@ -301,6 +320,12 @@ def event_parse(s, names):
     mm = re.fullmatch(r'(相手|自分)に戦闘ダメージを与えた', v)
     if mm: d.update({'ev': 'battleDamage', 'to': WHO[mm.group(1)]}); d.pop('cause', None); return fin(sub, d)
     if re.fullmatch(r'攻撃対象に選択された', v): d['ev'] = 'attacked'; return fin(sub, d)
+    mm = re.fullmatch(r'(?:(相手|自分)?の?(?:モンスター)?と)?戦闘を行った', v)
+    if mm:
+        d['ev'] = 'battled'
+        if mm.group(1): d['vs'] = WHO[mm.group(1)]
+        return fin(sub, d)
+    if re.fullmatch(r'攻撃した|攻撃を行った', v): d['ev'] = 'attacked1'; return fin(sub, d)
     if re.fullmatch(r'(?:相手の)?効果の対象になった', v): d['ev'] = 'targeted'; return fin(sub, d)
     return None
 
