@@ -410,11 +410,64 @@ def lock_parse(ja0):
     return o
 
 
-def slim(o):
-    """화면용 문장을 떼어 낸다 (구조만 남김)."""
-    if isinstance(o, dict): return {k: slim(v) for k, v in o.items() if k not in ('ja', 'ko', 'actKo', 'targetKo', 'label', 'koDiff', 'koOld', 'src', 'tgtSrc', 'actKoSrc', 'preKo', 'preKo1', 'preKo1Src', 'bullets')}
-    if isinstance(o, list): return [slim(x) for x in o]
+TYPE_NORM = {'융합 몬스터': '융합', '싱크로 몬스터': '싱크로', '엑시즈 몬스터': '엑시즈', '링크 몬스터': '링크', '의식 몬스터': '의식', '펜듈럼 몬스터': '펜듈럼', '효과 몬스터': '효과', '일반 몬스터': '일반'}
+RACE_KO = dict(RACES)
+
+
+def norm_obj(o):
+    """정의 목록의 대상(obj)을 조건의 명사구와 같은 형식으로 맞춘다: 종족은 한국어, 속성은 영문 코드, 종류는 낱말 하나."""
+    if not isinstance(o, dict): return o
+    q = {k: v for k, v in o.items() if k not in ('ja', 'ko')}
+    if 'names' in q: q['names'] = [{'ja': n.get('ja', ''), 'set': bool(n.get('set'))} for n in o['names']]
+    for k in ('races', 'notRaces'):
+        if k in q: q[k] = [RACE_KO.get(r, r) for r in q[k]]
+    for k in ('attrs', 'notAttrs'):
+        if k in q: q[k] = [ATTR_EN.get(a, a) for a in q[k]]
+    if 'types' in q: q['types'] = [TYPE_NORM.get(t, t) for t in q['types']]
+    if q.get('whose') == 'both': q['whose'] = 'either'
+    if 'excl' in q: q['exceptNames'] = q.pop('excl')
+    if q.pop('notSelf', None): q['other'] = True
+    return q
+
+
+def slim(o, key=None):
+    """화면용 문장을 떼어 낸다 (구조만 남김). 대상(obj)은 명사구 형식으로 맞춘다."""
+    if isinstance(o, dict):
+        if key in ('obj', 'target'): return norm_obj(o)
+        return {k: slim(v, k) for k, v in o.items() if k not in ('ja', 'ko', 'actKo', 'targetKo', 'label', 'koDiff', 'koOld', 'src', 'tgtSrc', 'actKoSrc', 'preKo', 'preKo1', 'preKo1Src', 'bullets')}
+    if isinstance(o, list): return [slim(x, key) for x in o]
     return o
+
+
+# 보드가 정리 파일만으로 실행할 수 있는 처리 동작인가 (fx: true). 아니면 보드는 그 문장을 예전 방식으로 읽는다.
+FX_VERBS = {'ss', 'add', 'destroy', 'banish', 'send', 'bounce', 'todeck', 'discard', 'draw'}
+KNOWN_TYPES = {'몬스터', '카드', '마법 / 함정', '마법', '함정', '융합', '싱크로', '엑시즈', '링크', '의식', '펜듈럼', '효과', '일반', '튜너', '토큰', '장착 마법', '지속 마법', '필드 마법', '속공 마법', '의식 마법', '일반 마법', '지속 함정', '카운터 함정', '일반 함정'}
+KNOWN_ZONES = {'field', 'deck', 'hand', 'gy', 'extra', 'ban', 'mz', 'st', 'fz', 'pz'}
+
+
+def fx_ok(a, b):
+    v = a.get('v'); q = b.get('obj') or {}
+    if v not in FX_VERBS or a.get('passive') or a.get('note') or a.get('until'): return False
+    if v == 'ss' and (a.get('as') or a.get('ignore')): return False
+    if a.get('to') and not re.fullmatch(r'(自分|相手)?の?フィールド上?に', a['to']): return False
+    if v == 'draw': return isinstance(a.get('n'), int) and not q.get('names') and set(q) <= {'zones', 'whose'}
+    if not q or q.get('rel') or q.get('any') or q.get('notRaces') or q.get('notAttrs') or q.get('link') or q.get('def'): return False
+    if any(not n.get('ja') for n in q.get('names', [])): return False
+    if len([n for n in q.get('names', []) if not n['set']]) > 1: return False     # 이름이 여러 개: 전부인지 어느 것이든인지 모름
+    if any(t not in KNOWN_TYPES for t in q.get('types', [])) or any(z not in KNOWN_ZONES for z in q.get('zones', [])): return False
+    if any(r not in RACE_KO.values() for r in q.get('races', [])): return False
+    if q.get('self') and q.get('ref'): return False
+    if not (q.get('self') or q.get('ref')):
+        if not q.get('zones'): return False                                         # 어디에서 고르는지 모름
+        if not (q.get('n') or q.get('all')): return False                           # 몇 장인지 모름
+        if v == 'ss' and 'field' in q['zones']: return False
+    # 원문에 구조로 옮기지 못한 조건이 남아 있지 않은지: 대상 문장을 명사구로 다시 읽어 남는 글자가 없어야 한다
+    oj = (a.get('obj') or {}).get('ja')
+    if oj and not (q.get('self') or q.get('ref')):
+        sj, names = mask(oj)
+        chk = np(re.sub(r'(?:を|から|の中から|より)$', '', sj), names)
+        if not chk.get('ok'): return False
+    return True
 
 
 def build(report=False):
@@ -449,12 +502,14 @@ def build(report=False):
                     when.extend(ps)
                 if when: o['when'] = when
                 if e.get('cost'): o['cost'] = slim(e['cost'])
-                if e.get('target'): o['target'] = slim(e['target'])
+                if e.get('target'): o['target'] = norm_obj(e['target'])
                 steps = []
                 for s in e.get('steps', []):
                     acts = []
                     for a in s.get('acts', []):
                         b = slim(a); v = a.get('v'); st['act'] += 1
+                        if fx_ok(a, b): b['fx'] = True; st['act.fx'] += 1
+                        if a.get('to'): b['toP'] = 'opp' if a['to'].startswith('相手') else 'self'
                         if v in MOVE:
                             to, how = MOVE[v]; frm = (a.get('obj') or {}).get('zones')
                             mv = {'how': how}
@@ -475,7 +530,14 @@ def build(report=False):
                             b['ok'] = False; b['ja'] = a['ja']
                         else: st['act.ok'] += 1
                         acts.append(b)
-                    steps.append({'seq': s.get('seq'), 'acts': acts})
+                    so = {'seq': s.get('seq'), 'acts': acts}
+                    if s.get('ko'): so['ko'] = s['ko']
+                    live = [x for x in acts if not x.get('passive')]
+                    st['step'] += 1
+                    # 문장 안에 선택지 · 조건 · 대체가 있으면 동작을 차례로 실행하는 것만으로는 틀리므로 파일로 실행하지 않는다
+                    plain = not re.search(r'か、|または|もしくは|場合|代わり|時、|なければ|ずに|せず|以下の効果|以下から|どちらか|いずれか|●|できない|その数|同じ数|まで選', s.get('ja', ''))
+                    if s.get('ko') and live and plain and all(x.get('fx') for x in live): so['fx'] = True; st['step.fx'] += 1
+                    steps.append(so)
                 if steps: o['steps'] = steps
                 effs.append(o); st['eff'] += 1
             cards[kid] = {'name': c['name']['ko'], 'ja': c['name'].get('ja', ''), 'effs': effs}
@@ -487,6 +549,7 @@ def build(report=False):
     print('카드 %d장 · 효과 %d개 → %s (%.1f MB)' % (st['card'], st['eff'], os.path.relpath(OUT, ROOT), os.path.getsize(OUT) / 1e6))
     print('발동 조건 구조화:', pct('cond.ok', 'cond'))
     print('처리 동작 구조화:', pct('act.ok', 'act'), '· 그중 이동', st['act.move'])
+    print('보드가 파일만으로 실행하는 처리 문장:', pct('step.fx', 'step'), '· 동작', st['act.fx'])
     print('제약(할 수 없다) 구조화:', pct('lock.ok', 'lock'))
     print('횟수 제한이 있는 효과:', st['limit'], '· 턴', st['limit:turn'], '· 듀얼', st['limit:duel'], '· 앞면인 동안', st['limit:faceup'])
     if report:

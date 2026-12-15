@@ -905,11 +905,59 @@ function duSteps() {
       const t = `「${duName(cc)}」은(는) ${im ? '이 효과를 받지 않습니다' : '효과로는 파괴되지 않습니다'} (${[...new Set(h.map(y => y.src))].join(' · ')}).`;
       duLog(t); duMsg('info', t); return true;
     };
+    // ----- 효과 정리 파일로 처리하는 문장 -----
+    // 파일의 처리 문장(steps) 가운데 fx 표시가 있는 것은 파일의 구조(무엇을 · 어디에서 · 몇 장 · 어디로)만으로 실행한다.
+    // 그 밖의 문장은 아래에서 예전처럼 카드 문장을 읽어 처리한다.
+    const fdef = !l.synth && c && !DUI.noFile ? duDef(c, e) : null, fnorm = (t) => String(t || '').replace(/[\s.。,，、]/g, '');
+    const fmap = new Map(); if (fdef) for (const st of fdef.steps || []) if (st.fx && st.ko) fmap.set(fnorm(st.ko), st);
+    const rSents = r.split(/(?<=[가-힣)\]"][.。])\s+/), fUse = new Map(); for (const s0 of rSents) { const st = fmap.get(fnorm(s0)); if (st) fUse.set(s0, st); }
+    const FX_MV = { destroy: 'destroy', discard: 'discard', send: 'gy', banish: 'banish', bounce: 'hand', add: 'hand', todeck: 'deck', ss: 'summon' }, fKinds = new Set();
+    for (const st of fUse.values()) for (const a of st.acts) if (!a.passive && a.obj && (a.obj.self || a.obj.ref)) fKinds.add(FX_MV[a.v]);
+    const FX_KO = { ss: '특수 소환', add: '패에 넣기', destroy: '파괴', banish: '제외', send: '묘지로 보내기', bounce: '패로 되돌리기', todeck: '덱으로 되돌리기', discard: '버리기', draw: '드로우' };
+    const fileStep = (st, s0) => st.acts.filter(a => !a.passive).forEach((a, ai) => {
+      const q = a.obj || {}, toP = a.toP === 'opp' ? op : p, n = q.all ? 99 : (q.n || 1), optional = !!a.opt || !!q.upto;
+      const label = `${FX_KO[a.v]}${a.v === 'draw' ? ` ${a.n}장` : ''}: ${s0.trim().slice(0, 56)}${st.acts.length > 1 ? ` (${ai + 1})` : ''}`;
+      add(label, (next) => {
+        if (a.v === 'draw') { (q.whose === 'opp' ? [op] : q.whose === 'either' ? [p, op] : [p]).forEach(x => duDraw(x, a.n)); next(); return; }
+        // 어디의 카드인지 적혀 있지 않으면: 덱 · 패 · 엑스트라 덱은 자신의 것, 필드 · 묘지 · 제외는 양쪽
+        const zs = q.zones || [], own = (x) => duOnField(x.z) ? x.c.ctrl : x.c.own;
+        const match = (x) => { if (!q.whose && ['deck', 'hand', 'extra'].includes(x.z) && own(x) !== p) return false; if (x.c.id === l.cid && !q.self && duOnField(x.z) && a.v !== 'destroy' && q.other) return false; return duNpOk(Object.assign({}, q, { self: false, ref: false }), x, p, c); };
+        const apply = (ids) => {
+          R.fxLast = ids.slice();
+          const go = (i) => {
+            if (i >= ids.length) { duAuraClear(); next(); return; }
+            const y = duFind(ids[i]); if (!y) { go(i + 1); return; }
+            if (a.v === 'ss') { if (duOnField(y.z)) { go(i + 1); return; } duSpecial(ids[i], toP, () => { const z = duFind(ids[i]); if (z && duOnField(z.z) && a.negated) z.c.neg = true; go(i + 1); }, a.pos === 'def' || a.pos === 'atk' ? { pos: a.pos } : undefined); return; }
+            if (duOnField(y.z) && y.c.id !== l.cid && shield(y.c, a.v === 'destroy' ? 'destroy' : undefined)) { go(i + 1); return; }
+            if (a.v === 'destroy') { duDestroy(ids[i], p, 'effect', () => go(i + 1)); return; }
+            duSend(ids[i], { add: 'hand', bounce: 'hand', banish: 'banish', send: 'send', todeck: 'deck', discard: 'discard' }[a.v], { by: p }); go(i + 1);
+          };
+          go(0);
+        };
+        if (q.self) { apply([l.cid]); return; }
+        if (q.ref) { const ids = l.tg.length ? l.tg.slice() : (R.fxLast || []).slice(); if (ids.length) { apply(ids); return; }
+          DUI.pick = { title: `${FX_KO[a.v]} — 가리키는 카드를 고르세요: ${s0.trim().slice(0, 40)}`, cond: true, max: 5, min: 1, many: true, sel: [], ok: (x) => !!x.c.kid || duOnField(x.z), piles: ['gy', 'ban'], done: apply }; renderDuel(); return; }
+        const zok = (x) => zs.some(z => z === 'field' ? duOnField(x.z) : z === 'mz' ? (x.z === 'mz' || x.z === 'emz') : z === 'pz' ? (x.z === 'st' && !!x.c.pz) : z === x.z);
+        const cands = duAll().filter(x => zok(x) && match(x) !== false);
+        if (q.all) { apply(cands.filter(x => match(x) === true || !x.c.kid).map(x => x.c.id)); return; }
+        const pileOnly = zs.every(z => ['deck', 'extra', 'hand', 'gy', 'ban'].includes(z)), one = q.whose === 'opp' ? op : q.whose === 'self' || zs.every(z => ['deck', 'extra', 'hand'].includes(z)) ? p : null;
+        const P0 = one != null ? DU.p[one] : null, noList = !!P0 && P0.noList && zs.some(z => (z === 'deck' || z === 'extra') && !P0[z].length);
+        if (!cands.length && !noList) { duMsg('info', `조건에 맞는 카드가 없습니다: ${s0.trim().slice(0, 50)}`); next(); return; }
+        if (pileOnly && one != null) {
+          duPickPile(one, zs, `${FX_KO[a.v]}할 카드`, (ids) => apply(ids), null, { n, hint: s0.trim().slice(0, 50), ok: (cc) => { const x = duFind(cc.id); return !x || match(x) !== false; },
+            check: (ids, avail) => ids.length > n ? `${n}장까지만 고를 수 있습니다.` : !optional && ids.length < Math.min(n, avail) ? `${Math.min(n, avail)}장을 골라야 합니다 (지금 ${ids.length}장).` : null });
+          return;
+        }
+        DUI.pick = { title: `${FX_KO[a.v]}할 카드 ${n}장${q.upto ? '까지' : ''}: ${s0.trim().slice(0, 40)}`, cond: true, max: n, min: optional ? 0 : Math.min(n, cands.length), many: n > 1 || optional, sel: [], ok: (x) => zok(x) && match(x) !== false, piles: zs.filter(z => ['gy', 'ban', 'deck', 'extra'].includes(z)), done: apply }; renderDuel();
+      }, !a.opt);
+      list[list.length - 1].src = 'file';
+    });
     const movedKinds = new Set();
     for (const mv of S.moves) {
       const x = duFind(mv.cid); if (!x) continue;
       const how = { destroy: 'destroy', discard: 'discard', gy: 'send', banish: 'banish', hand: 'hand', deck: 'deck', release: 'release' }[mv.type] || null;
       movedKinds.add(mv.type);
+      if (fKinds.has(mv.type)) continue;   // 이 종류의 이동은 정리 파일의 처리 문장이 맡는다
       if (how) add(`「${duName(x.c)}」 → ${{ destroy: '파괴', discard: '버림', send: '묘지로', banish: '제외', hand: '패로', deck: '덱으로', release: '릴리스' }[how]}`, (next) => { const y = duFind(mv.cid); if (!y || shield(y.c, how)) { next(); return; } if (how === 'destroy') duDestroy(mv.cid, p, 'effect', () => next()); else { duSend(mv.cid, how, { by: p }); next(); } });
       else if (mv.type === 'summon') add(`「${duName(x.c)}」 특수 소환`, (next) => { const y = duFind(mv.cid); if (y && !duOnField(y.z)) duSpecial(mv.cid, p, next); else next(); });
       else if (mv.type === 'control') add(`「${duName(x.c)}」의 컨트롤을 얻음`, (next) => { duControl(mv.cid, p); next(); });
@@ -917,8 +965,9 @@ function duSteps() {
     }
     const persistAct = l.isAct && duIsPersist(duRow(l.kid) || {}), pSkip = (s) => persistAct && !/턴 종료시까지|엔드 페이즈|이 턴/.test(s);
     const who = (s) => /서로|양쪽 플레이어/.test(s) ? [p, op] : /상대는|상대가|상대에게|상대의 LP/.test(s) && !/자신은/.test(s) ? [op] : [p];
-    for (const s of r.split(/(?<=[가-힣)\]"][.。])\s+/)) {
+    for (const s of rSents) {
       curS = s; sIdx++; if (!cov.has(s)) cov.set(s, 0);
+      if (fUse.has(s)) { const n0 = list.length; fileStep(fUse.get(s), s); if (list.length > n0) continue; }
       let m1, m2, m3, m4, m5, m6, m7, m8, m9, m10, m11;
       { // 엑시즈 소재로 한다
         const xv = s.match(/엑시즈 소재로 (?:한다|하고(?! 있)|할 수 있다|할 수도 있다)/);
@@ -2807,7 +2856,7 @@ function duChainHtml() {
         ${e ? `<p class="text-[11px] text-slate-300 leading-relaxed break-keep mb-1.5">${esc(e.text)}</p>` : ''}
         ${R.st[R.i].s !== 'ok' ? '<p class="text-[11px] text-rose-300 mb-1.5">이 효과는 적용되지 않습니다. 필요한 처리가 있으면 보드에서 직접 옮기세요.</p>' : ''}
         ${steps.choose ? '<p class="text-[11px] text-amber-200 mb-1">여러 효과 중 하나를 고르는 카드입니다. 고른 효과에 해당하는 단계만 누르세요.</p>' : ''}
-        ${steps.length ? `<div class="flex flex-col gap-1 mb-2">${steps.map((s, i) => `<button type="button" data-du="step" data-i="${i}" ${s.done ? 'disabled' : ''} class="text-left px-2 py-1.5 rounded text-[11px] font-bold ${s.done ? 'bg-slate-800 text-slate-500 line-through' : 'bg-emerald-900/60 text-emerald-100 border border-emerald-700'}"><i class="fa-solid ${s.done ? 'fa-check' : s.auto ? 'fa-play' : 'fa-hand-pointer'} mr-1"></i>${esc(s.label)}</button>`).join('')}</div>` : (R.st[R.i].s === 'ok' ? '<p class="text-[11px] text-slate-400 mb-2">자동으로 처리할 수 있는 부분을 찾지 못했습니다. 효과 텍스트대로 보드의 카드를 직접 옮긴 뒤 다음으로 넘어가세요.</p>' : '')}
+        ${steps.length ? `<div class="flex flex-col gap-1 mb-2">${steps.map((s, i) => `<button type="button" data-du="step" data-i="${i}" ${s.done ? 'disabled' : ''} class="text-left px-2 py-1.5 rounded text-[11px] font-bold ${s.done ? 'bg-slate-800 text-slate-500 line-through' : 'bg-emerald-900/60 text-emerald-100 border border-emerald-700'}"><i class="fa-solid ${s.done ? 'fa-check' : s.auto ? 'fa-play' : 'fa-hand-pointer'} mr-1"></i>${esc(s.label)}${s.src === 'file' ? '<span class="ml-1 px-1 rounded bg-sky-900 text-sky-200 text-[9px] font-black align-middle" title="효과 정리 파일로 처리">파일</span>' : ''}</button>`).join('')}</div>` : (R.st[R.i].s === 'ok' ? '<p class="text-[11px] text-slate-400 mb-2">자동으로 처리할 수 있는 부분을 찾지 못했습니다. 효과 텍스트대로 보드의 카드를 직접 옮긴 뒤 다음으로 넘어가세요.</p>' : '')}
         <div class="flex gap-2">${steps.choose ? '' : steps.some(s => !s.done) ? '<button type="button" data-du="stepall" class="flex-1 px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-black">제안대로 처리</button>' : ''}<button type="button" data-du="resnext" class="flex-1 px-3 py-2 rounded-lg bg-amber-500 text-ink-900 text-xs font-black">${R.i > 0 ? '다음 (체인 ' + R.i + ')' : '체인 처리 끝'}</button></div></div>`;
     }
     out.push(`<div class="rounded-xl border border-amber-700/60 bg-ink-800 p-2.5"><p class="text-xs font-black text-amber-400 mb-1.5"><i class="fa-solid fa-link mr-1"></i>체인 ${R ? '처리 중' : '(발동 순서)'}</p>${R ? ctl.replace('class="mt-2 ', 'class="mb-2 ') : ''}<div class="flex flex-col gap-1">${links}</div>${R ? '' : ctl}</div>`);
@@ -3031,7 +3080,10 @@ function duClick(ev) {
     case 'pkx': DUI.pick = null; duAfter(false); return;
     case 'zpauto': { const zp = DUI.zpick; DUI.zpick = null; zp.done(zp.zones[0]); return; }
     case 'pkextra': { const pk = DUI.pick; DUI.pick = null; pk.extra.go(); return; }
-    case 'pkpile': { const pk = DUI.pick; DUI.modal = { type: 'pile', title: pk.title, p: DU.pov, zones: [d.z], both: true, sel: [], q: '', pickFor: true, done: (ids) => { ids.forEach(id => { if (!pk.sel.includes(id)) pk.sel.push(id); }); while (pk.sel.length > pk.max) pk.sel.shift(); renderDuel(); } }; renderDuel(); return; }
+    case 'pkpile': { const pk = DUI.pick;
+      // 묘지 · 제외 등에서 고르기: 고를 수 있는 장수와 조건은 고르기 창(pk)의 것을 그대로 쓴다. 1장만 고르는 경우는 고르는 즉시 확정
+      DUI.modal = { type: 'pile', title: pk.title, p: DU.pov, zones: [d.z], both: true, n: Math.max(1, pk.max - pk.sel.length) || 1, sel: [], q: '', pickFor: true, ok: (cc) => { if (!cc.kid) return true; const x = duFind(cc.id); return !x || pk.ok(x); },
+        done: (ids) => { ids.forEach(id => { if (!pk.sel.includes(id)) pk.sel.push(id); }); while (pk.sel.length > pk.max) pk.sel.shift(); if (pk.max === 1 && pk.min === 1 && pk.sel.length === 1 && DUI.pick === pk) { DUI.pick = null; pk.done(pk.sel); return; } renderDuel(); } }; renderDuel(); return; }
     case 'mx': if (DUI.modal && DUI.modal.must) { duMsg('warn', '공개된 카드는 무엇인지 지정해야 진행할 수 있습니다.'); renderDuel(); return; } DUI.modal = null; renderDuel(); return;
     case 'mgo': { const go = m.go; DUI.modal = null; go(); return; }
     case 'rule': { const r = DUI.rules[num(d.i)]; if (r) duRuleRun(r.cid, r.text, r.tg, r.label); return; }

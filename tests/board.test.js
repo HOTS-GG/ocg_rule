@@ -20,6 +20,9 @@ const setup = (first, fn) => pg.evaluate(([first, src, K]) => { const D = window
 const S = (fn, arg) => pg.evaluate(fn, arg);
 // 카드의 발동 버튼 상태: { '①': true | '꺼진 사유' }
 const btn = (k) => pg.evaluate((k) => { const D = window.__duel, o = {}; D.duActs(D.duFind(window.T[k].id)).filter(a => a.k.startsWith('eff')).forEach(a => { o[(a.label.match(/^[①-⑳]|카드의 발동/) || ['?'])[0]] = a.cls === 'off' ? a.why : true; }); return o; }, k);
+// 놓을 존을 묻고 있으면 첫 번째 존으로
+const zp = async () => { if (await S(() => !!window.__duel.DUI.zpick)) await click('[data-du="zpauto"]'); };
+const steps = () => S(() => window.__duel.DU.res ? window.__duel.duSteps().map(s => ({ label: s.label, src: s.src || 'text' })) : []);
 const names = (p, z) => pg.evaluate(([p, z]) => { const D = window.__duel, P = D.DU.p[p]; return (z === 'fz' ? [P.fz] : P[z]).map(c => c ? D.fx[c.kid] ? D.fx[c.kid].name : String(c.kid) : null); }, [p, z]);
 
 const tests = {
@@ -108,6 +111,52 @@ const tests = {
     await S(() => window.__duel.duSetPhaseRaw('end'));
     ok(!/조건|페이즈에 발동/.test(String((await btn('now'))['①'])), '엔드 페이즈가 되면 이 조건을 통과', await btn('now'));
     ok(/아직 조건이 되는 일이/.test((await btn('old'))['①']), '이전부터 묘지에 있던 같은 카드는 엔드 페이즈에도 꺼짐', await btn('old'));
+  },
+  async '효과 정리 파일로 처리: 덱에서 조건에 맞는 카드만 (증원 · 어리석은 매장)'() {
+    const k = await S(() => { const rows = [...window.__ygo.DK.byKid.values()].filter(r => r.ct === 'monster' && !/융합|싱크로|엑시즈|링크/.test((window.__duel.duTypes({ id: -1, kid: r.kid }) || []).join()));
+      return { w4: rows.find(r => r.race === '전사족' && r.lv === 4).kid, w5: rows.find(r => r.race === '전사족' && r.lv === 5).kid, b2: rows.find(r => r.race === '야수족' && r.lv === 2).kid }; });
+    await setup(0, `T.sp = mk(5328, 0); T.w4 = mk(${k.w4}, 0); T.w5 = mk(${k.w5}, 0); T.b2 = mk(${k.b2}, 0); T.st = mk(K.hide, 0); DU.p[0].hand.push(T.sp); DU.p[0].deck.push(T.w4, T.w5, T.b2, T.st); DU.p[0].noList = false;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp(); await click('[data-du="pass"]'); await click('[data-du="resolve"]');
+    ok((await steps()).some(x => x.src === 'file' && /패에 넣기/.test(x.label)), '증원의 처리 단계가 「파일」로 만들어짐', await steps());
+    await click('[data-du="stepall"]');
+    const can = await S(() => { const m = window.__duel.DUI.modal, T = window.T; return { w4: m.ok(T.w4), w5: m.ok(T.w5), b2: m.ok(T.b2), st: m.ok(T.st) }; });
+    ok(can.w4 && !can.w5 && !can.b2 && !can.st, '레벨 4 이하의 전사족 몬스터만 고를 수 있음', can);
+    await click(`[data-du="mcard"][data-id="${await S(() => window.T.w4.id)}"]`); await click('[data-du="mdone"]');
+    ok(await S(() => window.__duel.DU.p[0].hand.some(c => c.id === window.T.w4.id)), '고른 카드가 패에 들어감');
+    await setup(0, `T.sp = mk(5236, 0); T.m = mk(K.catsy, 0); T.st = mk(K.hide, 0); DU.p[0].hand.push(T.sp); DU.p[0].deck.push(T.m, T.st); DU.p[0].noList = false;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp(); await click('[data-du="pass"]'); await click('[data-du="resolve"]'); await click('[data-du="stepall"]');
+    const can2 = await S(() => { const m = window.__duel.DUI.modal, T = window.T; return { m: m.ok(T.m), st: m.ok(T.st) }; });
+    ok(can2.m && !can2.st, '어리석은 매장: 몬스터만 고를 수 있음', can2);
+    await click(`[data-du="mcard"][data-id="${await S(() => window.T.m.id)}"]`); await click('[data-du="mdone"]');
+    ok(await S(() => window.__duel.DU.p[0].gy.some(c => c.id === window.T.m.id)), '고른 몬스터가 묘지로 감');
+  },
+  async '효과 정리 파일로 처리: 전부 파괴 (번개 · 해피의 깃털) · 드로우 (욕망의 항아리)'() {
+    await setup(0, `T.sp = mk(4343, 0); T.a = mk(K.catsy, 1); T.b = mk(K.pony, 1, { face: 'down', pos: 'def' }); T.mine = mk(K.puppy, 0); T.os = mk(K.hide, 1, { face: 'down' }); DU.p[0].hand.push(T.sp); DU.p[1].mz[0] = T.a; DU.p[1].mz[2] = T.b; DU.p[0].mz[1] = T.mine; DU.p[1].st[1] = T.os;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp(); await click('[data-du="pass"]'); await click('[data-du="resolve"]');
+    ok((await steps()).length === 1 && (await steps())[0].src === 'file', '번개: 처리 단계 1개, 「파일」', await steps());
+    await click('[data-du="stepall"]');
+    ok(await S(() => { const D = window.__duel, g = D.DU.p[1].gy.map(c => c.id), T = window.T; return g.includes(T.a.id) && g.includes(T.b.id) && !!D.DU.p[0].mz[1] && !!D.DU.p[1].st[1]; }), '상대 몬스터(뒷면 포함)만 전부 파괴, 내 몬스터와 상대 마법 / 함정은 그대로');
+    await setup(0, `T.sp = mk(4678, 0); T.a = mk(K.catsy, 1); T.s1 = mk(K.hide, 1, { face: 'down' }); T.s2 = mk(null, 1, { face: 'down' }); T.ms = mk(K.hide, 0, { face: 'down' }); DU.p[0].hand.push(T.sp); DU.p[1].mz[0] = T.a; DU.p[1].st[1] = T.s1; DU.p[1].st[3] = T.s2; DU.p[0].st[4] = T.ms;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp(); await click('[data-du="pass"]'); await click('[data-du="resolve"]'); await click('[data-du="stepall"]');
+    ok(await S(() => { const P = window.__duel.DU.p; return !P[1].st[1] && !P[1].st[3] && !!P[1].mz[0] && !!P[0].st[4]; }), '해피의 깃털: 상대 마법 / 함정(무슨 카드인지 모르는 세트 포함)만 전부 파괴');
+    await setup(0, `T.sp = mk(4844, 0); DU.p[0].hand.push(T.sp); DU.p[0].deck.push(mk(K.catsy, 0), mk(K.pony, 0), mk(K.puppy, 0)); DU.p[0].noList = false;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp(); await click('[data-du="pass"]'); await click('[data-du="resolve"]'); await click('[data-du="stepall"]');
+    ok(await S(() => window.__duel.DU.p[0].hand.length === 2 && window.__duel.DU.p[0].deck.length === 1), '욕망의 항아리: 2장 드로우', await S(() => [window.__duel.DU.p[0].hand.length, window.__duel.DU.p[0].deck.length]));
+  },
+  async '효과 정리 파일로 처리: 대상을 가리키는 「그 카드」 (싸이크론 · 죽은 자의 소생)'() {
+    await setup(0, `T.sp = mk(4909, 0); T.t = mk(K.hide, 1, { face: 'down' }); T.o = mk(K.hide, 1, { face: 'down' }); DU.p[0].hand.push(T.sp); DU.p[1].st[1] = T.t; DU.p[1].st[3] = T.o;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp(); await click(await card('t')); await click('[data-du="pass"]'); await click('[data-du="resolve"]');
+    ok((await steps()).length === 1, '싸이크론: 처리 단계가 겹치지 않고 1개', await steps());
+    await click('[data-du="stepall"]');
+    ok(await S(() => { const P = window.__duel.DU.p[1]; return !P.st[1] && !!P.st[3]; }), '대상으로 고른 카드만 파괴');
+    await setup(0, `T.sp = mk(4842, 0); T.t = mk(K.catsy, 1); DU.p[0].hand.push(T.sp); DU.p[1].gy.push(T.t);`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp();
+    await click('[data-du="pkpile"][data-z="gy"]'); await click(`[data-du="mcard"][data-id="${await S(() => window.T.t.id)}"]`); await click('[data-du="mdone"]');
+    ok(await S(() => window.__duel.DU.chain.length === 1 && window.__duel.DU.chain[0].tg[0] === window.T.t.id), '묘지의 카드를 대상으로 고를 수 있음', await S(() => window.__duel.DUI.msgs.slice(-1)));
+    await click('[data-du="pass"]'); await click('[data-du="resolve"]');
+    ok((await steps()).length === 1, '죽은 자의 소생: 처리 단계 1개', await steps());
+    await click('[data-du="stepall"]'); await click('[data-du="mopt"]', 0); await zp();
+    ok(await S(() => window.__duel.DU.p[0].mz.some(c => c && c.id === window.T.t.id)), '상대 묘지의 몬스터가 내 필드에 특수 소환됨');
   },
   async '효과 정리 파일: 듀얼 중 1번 제한은 턴이 바뀌어도 유지'() {
     const pickKid = await S(() => { const D = window.__duel; for (const [kid, c] of Object.entries(D.fx)) { const i = c.effs.findIndex(e => e.limit && e.limit.per === 'duel' && e.kind === 'ignition' && e.zone === 'field' && !e.cost && !e.target && !(e.when || []).some(w => w.t !== 'phase')); if (i >= 0 && window.__ygo.DK.byKid.get(+kid) && window.__ygo.DK.byKid.get(+kid).ct === 'monster') return +kid; } return null; });
