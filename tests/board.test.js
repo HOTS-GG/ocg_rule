@@ -1,0 +1,137 @@
+// 듀얼 보드 시나리오 테스트 — 실제 보드를 브라우저로 띄워 눌러 본다.
+//   node tests/board.test.js            (저장소 루트에서. Playwright 필요)
+// 네트워크 없이 저장소의 data/ 만으로 돈다 (공식 DB 에는 접속하지 않는다).
+const { chromium } = require('playwright');
+const http = require('http'), fs = require('fs'), path = require('path');
+const ROOT = path.join(__dirname, '..');
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.json': 'application/json' };
+const server = http.createServer((q, r) => { const f = path.join(ROOT, decodeURIComponent(q.url.split('?')[0].replace(/^\/$/, '/index.html'))); if (!f.startsWith(ROOT) || !fs.existsSync(f)) { r.writeHead(404); r.end(); return; } r.writeHead(200, { 'content-type': MIME[path.extname(f)] || 'application/octet-stream' }); fs.createReadStream(f).pipe(r); });
+
+const K = { rassy: 17425, catsy: 15252, puppy: 15253, pony: 15254, rabby: 15250, hopping: 17447, drastia: 21774, drastrius: 21811, adrasteia: 22567, turbine: 7951, temple: 20233, cobalt: 7077, hide: 15290 };
+let pg, fails = 0, count = 0;
+const ok = (cond, name, extra) => { count++; if (cond) console.log('  ok   ' + name); else { fails++; console.log('  FAIL ' + name + (extra !== undefined ? ' — ' + JSON.stringify(extra) : '')); } };
+const click = async (sel, n) => { const l = pg.locator(sel); if (!await l.count()) throw new Error('보드에 없음: ' + sel); await l.nth(n || 0).click({ timeout: 4000 }); };
+const card = async (k) => `#viewDuel [data-du="card"][data-id="${await pg.evaluate((k) => window.T[k].id, k)}"]`;
+const zone = (z, i, p) => `[data-du="zone"][data-z="${z}"][data-i="${i}"][data-p="${p}"]`;
+// 새 듀얼을 만들고 카드를 직접 배치한다. fn(D, DU, mk, T, K) 는 브라우저 안에서 돈다
+const setup = (first, fn) => pg.evaluate(([first, src, K]) => { const D = window.__duel; D.DUI.noFetch = true; D.duStart({ n0: '나', n1: '상대', d0: null, d1: null, first, draw5: false }); const DU = D.DU;
+  const mk = (kid, own, x) => Object.assign({ id: DU.seq++, kid, own, ctrl: own, face: 'up', pos: 'atk', turn: 0 }, x || {});
+  D.duSetPhase('main1'); DU.ev = null; window.T = {}; (new Function('D', 'DU', 'mk', 'T', 'K', src))(D, DU, mk, window.T, K); D.DUI.msgs.length = 0; D.duAfter(false); }, [first, fn, K]);
+const S = (fn, arg) => pg.evaluate(fn, arg);
+// 카드의 발동 버튼 상태: { '①': true | '꺼진 사유' }
+const btn = (k) => pg.evaluate((k) => { const D = window.__duel, o = {}; D.duActs(D.duFind(window.T[k].id)).filter(a => a.k.startsWith('eff')).forEach(a => { o[(a.label.match(/^[①-⑳]|카드의 발동/) || ['?'])[0]] = a.cls === 'off' ? a.why : true; }); return o; }, k);
+const names = (p, z) => pg.evaluate(([p, z]) => { const D = window.__duel, P = D.DU.p[p]; return (z === 'fz' ? [P.fz] : P[z]).map(c => c ? D.fx[c.kid] ? D.fx[c.kid].name : String(c.kid) : null); }, [p, z]);
+
+const tests = {
+  async '랏시: 내 턴에 상대가 발동 → 패의 메르피와 싱크로 소환 (경고 없음)'() {
+    await setup(0, `T.rassy = mk(K.rassy, 1); T.catsy = mk(K.catsy, 1); T.puppy = mk(K.puppy, 1); T.pony = mk(K.pony, 1); T.syn = mk(K.hopping, 1);
+      DU.p[1].hand.push(T.rassy, T.catsy); DU.p[1].mz[2] = T.puppy; DU.p[1].mz[0] = T.pony; DU.p[1].extra.push(T.syn);`);
+    ok((await btn('rassy'))['①'] !== true, '야수족이 패로 돌아가기 전에는 ① 꺼짐');
+    await S(() => { const D = window.__duel; D.duSend(window.T.puppy.id, 'hand', { by: 1 }); D.duAfter(false); });
+    ok((await btn('rassy'))['①'] === true, '야수족이 패로 돌아간 뒤 ① 켜짐 (상대 턴이어도)', await btn('rassy'));
+    await click(await card('rassy')); await click('#viewDuel [data-du="act"][data-k="eff:0"]');
+    await click('[data-du="pass"]'); await click('[data-du="resolve"]');
+    await click('[data-du="step"]', 0); await click('[data-du="mopt"]', 0); await click('[data-du="zpauto"]');
+    await click('[data-du="step"]', 1); await click('[data-du="mcard"]', 0); await click('[data-du="mdone"]');
+    ok(await S(() => !window.__duel.DUI.modal && !!window.__duel.DUI.pick), '싱크로 몬스터를 고르면 경고 없이 소재 고르기로', await S(() => window.__duel.DUI.modal && window.__duel.DUI.modal.lines));
+    await click(await card('rassy')); await click(await card('catsy'));
+    ok(await S(() => window.__duel.DUI.pick.sel.length) === 2, '패의 메르피 캣시를 소재로 고를 수 있음');
+    await click('[data-du="pkok"]'); await click(zone('mz', 3, 1)); await click('[data-du="mopt"]', 0);
+    ok((await names(1, 'mz'))[3] === '들썩들썩 메르피즈', '들썩들썩 메르피즈가 고른 존에 소환됨', await names(1, 'mz'));
+    ok(await S(() => window.__duel.DUI.trig.length) === 1, '소환 직후 「유발된 효과」에 메르피즈 ①');
+    await click('[data-du="resnext"]'); await click('[data-du="trig"]', 0); await click(await card('pony'));
+    ok(await S(() => window.__duel.DU.chain.length) === 1, '메르피즈 ①이 체인에 올라감');
+    await click('[data-du="undo"]');
+    ok(await pg.locator('[data-du="trig"]').count() === 1, '되돌리기 뒤에도 「유발된 효과」가 남음');
+  },
+  async '랏시: 조건에 맞지 않는 소재는 거부'() {
+    await setup(0, `T.rassy = mk(K.rassy, 1); T.catsy = mk(K.catsy, 1); T.puppy = mk(K.puppy, 1); T.pony = mk(K.pony, 1); T.syn = mk(K.hopping, 1);
+      DU.p[1].hand.push(T.rassy, T.catsy); DU.p[1].mz[2] = T.puppy; DU.p[1].mz[0] = T.pony; DU.p[1].extra.push(T.syn); D.duSend(T.puppy.id, 'hand', { by: 1 });`);
+    await S(() => window.__duel.duActivate(window.T.rassy.id, 0));
+    await click('[data-du="pass"]'); await click('[data-du="resolve"]'); await click('[data-du="stepall"]'); await click('[data-du="mopt"]', 0); await click('[data-du="zpauto"]');
+    await click('[data-du="mcard"]', 0); await click('[data-du="mdone"]'); await click(await card('rassy')); await click(await card('pony')); await click('[data-du="pkok"]');
+    ok(await S(() => !!(window.__duel.DUI.modal && /소재로 할 수 있습니다/.test((window.__duel.DUI.modal.lines || []).join()))), '필드의 다른 메르피를 섞으면 「룰에 맞지 않는 행동」');
+  },
+  async '보통의 싱크로 소환: 상대 턴이면 경고, 패는 못 고름'() {
+    await setup(0, `T.r = mk(K.rassy, 1); T.c = mk(K.catsy, 1); T.h = mk(K.puppy, 1); T.s = mk(K.hopping, 1); DU.p[1].mz[0] = T.r; DU.p[1].mz[1] = T.c; DU.p[1].hand.push(T.h); DU.p[1].extra.push(T.s);`);
+    await S(() => window.__duel.duAct('ex:synchro', window.T.s.id));
+    ok(await S(() => /자신의 메인 페이즈/.test((window.__duel.DUI.modal.lines || []).join())), '메인 페이즈 경고가 뜸');
+    await click('[data-du="mgo"]'); await click(await card('h')).catch(() => {}); await click(await card('r'));
+    ok(await S(() => window.__duel.DUI.pick.sel.length) === 1, '패의 몬스터는 소재로 고를 수 없음');
+  },
+  async '드라스트리우스 ③: 소재 · 체인 · 마법 & 함정 존 고르기'() {
+    await setup(0, `T.d0 = mk(K.drastrius, 0, { sum: 'xyz', proper: true }); T.d1 = mk(K.drastrius, 0, { sum: 'xyz', proper: true }); T.d1.mats = [mk(K.rabby, 0)];
+      T.syn = mk(K.hopping, 1, { sum: 'synchro', proper: true }); T.syn2 = mk(K.pony, 1); DU.p[0].mz[3] = T.d0; DU.p[0].mz[4] = T.d1; DU.p[1].mz[1] = T.syn; DU.p[1].mz[3] = T.syn2; DU.p[0].st[0] = mk(K.hide, 0, { face: 'down' });`);
+    ok(/체인 1로는/.test((await btn('d1'))['③']), '체인이 비어 있으면 ③ 꺼짐', await btn('d1'));
+    await S(() => window.__duel.duActivate(window.T.syn.id, 0, { trig: true })); await click(await card('d1'));
+    ok(/엑시즈 소재가 부족/.test((await btn('d0'))['③']), '소재 0개인 드라스트리우스는 ③ 꺼짐', await btn('d0'));
+    ok((await btn('d1'))['③'] === true, '소재가 있는 드라스트리우스는 메르피즈 ①에 대응해 ③ 켜짐', await btn('d1'));
+    await S(() => window.__duel.duActivate(window.T.d1.id, 1)); await click('[data-du="pass"]'); await click('[data-du="resolve"]'); await click('[data-du="stepall"]'); await click(await card('syn'));
+    ok(await S(() => !!window.__duel.DUI.zpick && window.__duel.DUI.zpick.zones.length === 4), '장착할 때 빈 마법 & 함정 존 4곳 중에서 고름');
+    await click(zone('st', 3, 0));
+    ok((await names(0, 'st'))[3] === '들썩들썩 메르피즈' && await S(() => window.T.syn.eq === window.T.d1.id), '고른 존에 장착 카드로 놓임', await names(0, 'st'));
+  },
+  async '드라스티아 ②: 장착 카드를 장착하고 있을 때만'() {
+    await setup(0, `T.tia = mk(K.drastia, 0); T.eq = mk(K.adrasteia, 0); DU.p[0].mz[1] = T.tia; DU.p[0].hand.push(T.eq);`);
+    ok((await btn('tia'))['②'] !== true, '장착 카드가 없으면 ② 꺼짐', await btn('tia'));
+    await S(() => { const D = window.__duel; D.duMove(window.T.eq.id, 'st', { p: 0, face: 'up' }); window.T.eq.eq = window.T.tia.id; D.duAfter(false); });
+    ok((await btn('tia'))['②'] === true, '장착 마법을 붙이면 ② 켜짐', await btn('tia'));
+  },
+  async '장착 카드가 된 몬스터의 지속 효과는 적용되지 않음'() {
+    await setup(0, `T.dra = mk(K.drastrius, 0); T.a = mk(K.turbine, 1); T.b = mk(K.turbine, 1); DU.p[0].mz[2] = T.dra; DU.p[1].mz[1] = T.a; DU.p[1].mz[3] = T.b;`);
+    ok(await S(() => window.__duel.duStat(window.T.b, 'atk')) === 2200, '터빈 제넥스 2장: 서로 +400 → 2200');
+    await S(() => window.__duel.duAct('asEq', window.T.a.id)); await click(await card('dra')); await click(zone('st', 2, 1));
+    ok(await S(() => window.__duel.duStat(window.T.b, 'atk')) === 1800, '1장이 장착 카드가 되면 1800');
+  },
+  async '지속 마법 카드로 취급하고 놓기 (웨주의 신전 · 보옥수)'() {
+    await setup(0, `T.t = mk(K.temple, 0); T.m = mk(K.catsy, 0); DU.p[0].fz = T.t; DU.p[0].hand.push(T.m); DU.p[0].st[1] = mk(K.hide, 0, { face: 'down' });`);
+    await S(() => { const D = window.__duel, i = D.duEffs(window.T.t).findIndex(e => /패에서 몬스터 1장을 지속 마법/.test(e.text)); D.duActivate(window.T.t.id, i); });
+    await click('[data-du="pass"]'); await click('[data-du="resolve"]'); await click('[data-du="step"]', 0); await click(await card('m')); await click(zone('st', 3, 0));
+    ok((await names(0, 'st'))[3] === '메르피 캣시' && await S(() => window.T.m.asSpell === true), '패의 몬스터가 고른 마법 & 함정 존에 지속 마법 카드로 놓임', await names(0, 'st'));
+    await setup(0, `T.e = mk(K.cobalt, 0); DU.p[0].mz[1] = T.e;`);
+    await S(() => window.__duel.duDestroy(window.T.e.id, 1, 'effect')); await click('[data-du="mopt"]', 0); await click(zone('st', 4, 0));
+    ok((await names(0, 'st'))[4] === '보옥수 코발트 이글', '보옥수: 파괴되면 고른 존에 지속 마법 카드로', await names(0, 'st'));
+  },
+  async '효과 정리 파일: 「…가 존재할 / 존재하지 않을 경우」 발동 조건'() {
+    await setup(0, `T.sp = mk(7950, 0); T.tb = mk(K.turbine, 0); T.sc = mk(11317, 0); DU.p[0].mz[1] = T.sp; DU.p[0].hand.push(T.tb, T.sc);`);
+    ok(/조건에 맞는 카드가 존재하지 않습니다/.test((await btn('sp'))['①']), '스페어 제넥스 ①: 다른 제넥스가 없으면 꺼짐', await btn('sp'));
+    ok(!/조건에 맞는 카드/.test(String((await btn('sc'))['①'])), '스칼라마리온 ①: 마법 / 함정이 없으면 이 조건에 걸리지 않음', await btn('sc'));
+    await S(() => { const D = window.__duel; D.duMove(window.T.tb.id, 'mz', { p: 0, face: 'up' }); D.DU.p[0].st[2] = { id: D.DU.seq++, kid: null, own: 0, ctrl: 0, face: 'down', pos: 'atk', turn: 0 }; D.duAfter(false); });
+    ok(!/조건에 맞는 카드/.test(String((await btn('sp'))['①'])), '스페어 제넥스 ①: 터빈 제넥스가 나오면 이 조건을 통과', await btn('sp'));
+    ok(/존재하면 발동할 수 없습니다/.test((await btn('sc'))['①']), '스칼라마리온 ①: 세트된 카드가 있으면 꺼짐 (무슨 카드인지 몰라도)', await btn('sc'));
+  },
+  async '효과 정리 파일: 듀얼 중 1번 제한은 턴이 바뀌어도 유지'() {
+    const pickKid = await S(() => { const D = window.__duel; for (const [kid, c] of Object.entries(D.fx)) { const i = c.effs.findIndex(e => e.limit && e.limit.per === 'duel' && e.kind === 'ignition' && e.zone === 'field' && !e.cost && !e.target && !(e.when || []).some(w => w.t !== 'phase')); if (i >= 0 && window.__ygo.DK.byKid.get(+kid) && window.__ygo.DK.byKid.get(+kid).ct === 'monster') return +kid; } return null; });
+    ok(!!pickKid, '듀얼 중 1번인 기동 효과가 있는 몬스터를 파일에서 찾음', pickKid);
+    if (!pickKid) return;
+    await setup(0, `T.x = mk(${pickKid}, 0); DU.p[0].mz[2] = T.x;`);
+    const idx = await S(() => { const D = window.__duel; return D.duEffs(window.T.x).findIndex(e => { const d = D.duDef(window.T.x, e); return d && d.limit && d.limit.per === 'duel'; }); });
+    const state = () => S((i) => { const D = window.__duel; return D.duActCond(window.T.x, D.duEffs(window.T.x)[i], 0); }, idx);
+    ok((await state()).length === 0, '처음에는 듀얼 중 1번 제한에 걸리지 않음', await state());
+    await S((i) => window.__duel.duActivate(window.T.x.id, i), idx);
+    for (let k = 0; k < 3 && await pg.locator('[data-du="mgo"]').count(); k++) await click('[data-du="mgo"]');
+    ok(await S(() => window.__duel.DU.chain.length === 1 && Object.keys(window.__duel.DU.usedD || {}).length === 1), '발동하면 듀얼 중 사용 기록이 남음', await S(() => [window.__duel.DU.chain.length, window.__duel.DU.usedD, window.__duel.DUI.modal && window.__duel.DUI.modal.title]));
+    await S(() => { const D = window.__duel; D.DU.chain = []; D.DU.res = null; D.DUI.modal = D.DUI.pick = null; });
+    await S(() => { const D = window.__duel; D.duEndTurnRaw(); D.duEndTurnRaw(); });
+    ok(/듀얼 중/.test((await state()).join()), '두 턴이 지나도 「이미 사용」으로 막힘', await state());
+  },
+};
+
+(async () => {
+  await new Promise(r => server.listen(0, r)); const port = server.address().port;
+  const b = await chromium.launch(); pg = await b.newPage({ viewport: { width: 1300, height: 1000 } });
+  pg.on('pageerror', e => { if (!/tailwind/.test(e.message)) { fails++; console.log('  PAGE ERROR ' + e.message); } });
+  await pg.route(/^https?:\/\/(?!localhost)/, r => r.abort());
+  await pg.goto(`http://localhost:${port}/index.html#duel`, { waitUntil: 'domcontentloaded' });
+  await pg.waitForFunction(() => window.__ygo && window.__ygo.DK.byKid.size > 1000 && window.__duel && window.__duel.fx, null, { timeout: 60000 });
+  const only = process.argv[2];
+  for (const [name, fn] of Object.entries(tests)) {
+    if (only && !name.includes(only)) continue;
+    console.log(name);
+    try { await fn(); } catch (e) { fails++; console.log('  FAIL (중단) ' + e.message.split('\n')[0]); }
+    await pg.evaluate(() => { const U = window.__duel.DUI; U.modal = U.pick = U.zpick = U.sheet = null; });
+  }
+  await b.close(); server.close();
+  console.log(`\n${count}개 확인 · 실패 ${fails}`);
+  process.exit(fails ? 1 : 0);
+})();

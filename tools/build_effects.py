@@ -1,0 +1,471 @@
+"""카드 효과 정리 파일 생성: data/defs/*.json → data/effects.json
+
+듀얼 보드가 읽는 「카드 효과를 정리한 파일」 하나를 만든다.
+  - data/defs  : 화면에 보여 주는 문장(일본어 원문 · 한국어) 중심. 카드 상세 화면용.
+  - data/effects.json : 판정에 쓰는 구조만. 문장은 구조로 읽지 못한 부분에만 남긴다.
+
+효과마다 적는 것
+  kind · ss · zone · opt     효과의 종류 / 스펠 스피드 / 발동 위치 / 임의 · 강제
+  limit                      횟수 제한: per(turn | duel | faceup) · scope(name | card) · n · group(어느 쪽이든 1개)
+  when[]                     어떤 상황에 발동하는가 (phase | state | event | happened)
+  cost[] · target            코스트 · 대상
+  steps[].acts[]             처리 동작. 이동이면 mv { from, to, how }, 제약이면 lock { who, what, only, until, since }
+읽지 못한 부분은 ok: false 와 원문(ja)을 남긴다 — 맞다고 간주하지 않는다.
+
+사용법
+  python tools/build_effects.py            # data/effects.json 생성 + 읽은 비율 출력
+  python tools/build_effects.py --report   # 읽지 못한 문장을 많이 나오는 순으로 출력
+"""
+import argparse, collections, glob, json, os, re
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFS = os.path.join(ROOT, 'data', 'defs')
+OUT = os.path.join(ROOT, 'data', 'effects.json')
+
+Z2H = str.maketrans('０１２３４５６７８９', '0123456789')
+CIRC = '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'
+
+# ---------------------------------------------------------------- 명사구: 「누구의 · 어디의 · 어떤 카드」
+ZONES = [('EXモンスターゾーン', 'emz'), ('エクストラモンスターゾーン', 'emz'), ('メインモンスターゾーン', 'mz'), ('モンスターゾーン', 'mz'),
+         ('魔法＆罠ゾーン', 'st'), ('魔法&罠ゾーン', 'st'), ('魔法・罠ゾーン', 'st'), ('フィールドゾーン', 'fz'), ('Pゾーン', 'pz'), ('ペンデュラムゾーン', 'pz'),
+         ('EXデッキ', 'extra'), ('エクストラデッキ', 'extra'), ('融合デッキ', 'extra'), ('デッキ', 'deck'), ('手札', 'hand'), ('墓地', 'gy'),
+         ('除外されている', 'ban'), ('除外状態', 'ban'), ('ゲームから除外された', 'ban'), ('フィールド上', 'field'), ('フィールド', 'field')]
+TYPES = [('融合モンスター', '융합'), ('Sモンスター', '싱크로'), ('シンクロモンスター', '싱크로'), ('Xモンスター', '엑시즈'), ('エクシーズモンスター', '엑시즈'),
+         ('Lモンスター', '링크'), ('リンクモンスター', '링크'), ('儀式モンスター', '의식'), ('Pモンスター', '펜듈럼'), ('ペンデュラムモンスター', '펜듈럼'),
+         ('効果モンスター', '효과'), ('通常モンスター', '일반'), ('チューナー', '튜너'), ('トークン', '토큰'),
+         ('装備魔法', '장착 마법'), ('永続魔法', '지속 마법'), ('フィールド魔法', '필드 마법'), ('速攻魔法', '속공 마법'), ('儀式魔法', '의식 마법'), ('通常魔法', '일반 마법'),
+         ('永続罠', '지속 함정'), ('カウンター罠', '카운터 함정'), ('通常罠', '일반 함정'), ('装備カード', '장착 카드'),
+         ('魔法・罠', '마법 / 함정'), ('魔法', '마법'), ('罠', '함정'), ('モンスター', '몬스터'), ('カード', '카드')]
+FACES = [('表側攻撃表示', ('up', 'atk')), ('表側守備表示', ('up', 'def')), ('裏側守備表示', ('down', 'def')), ('表側表示', ('up', None)), ('裏側表示', ('down', None)),
+         ('攻撃表示', (None, 'atk')), ('守備表示', (None, 'def'))]
+ATTRS = '闇光地水炎風神'
+ATTR_EN = {'闇': 'dark', '光': 'light', '地': 'earth', '水': 'water', '炎': 'fire', '風': 'wind', '神': 'divine'}
+RACES = {'魔法使い族': '마법사족', 'ドラゴン族': '드래곤족', 'アンデット族': '언데드족', '獣戦士族': '야수전사족', '戦士族': '전사족', '鳥獣族': '비행야수족', '幻神獣族': '환신야수족', '獣族': '야수족',
+         '悪魔族': '악마족', '天使族': '천사족', '昆虫族': '곤충족', '恐竜族': '공룡족', '爬虫類族': '파충류족', '魚族': '어류족', '海竜族': '해룡족', '水族': '물족', '炎族': '화염족', '雷族': '번개족',
+         '岩石族': '암석족', '植物族': '식물족', '機械族': '기계족', 'サイキック族': '사이킥족', '創造神族': '창조신족', '幻竜族': '환룡족', 'サイバース族': '사이버스족', '幻想魔族': '환상마족'}
+# 명사구에서 뜻 없이 남는 글자 (조사 · 연결어)
+NP_NOISE = re.compile(r'[のがをにでとはもへ・、,\s]|から|存在する|存在している|いる|ある|上|中|以外|及び|または|または|自身|元々|その|この|他|それぞれ|同じ|持つ|なる|する|した|いずれか|合計')
+
+
+def mask(s):
+    """「…」 안의 카드명은 문법으로 읽으면 안 되므로 자리표로 바꾼다."""
+    names = []
+    def rep(m):
+        names.append(m.group(1)); return '「%d」' % (len(names) - 1)
+    return re.sub(r'「([^」]*)」', rep, s.translate(Z2H)), names
+
+
+def np(s, names):
+    """명사구를 읽는다. 「A または B」 는 anyOf 로 나눈다."""
+    core = re.sub(r'自分または相手|自分か相手', '自分・相手', s)
+    parts = re.split(r'または|もしくは|か(?=「)', core)
+    if len(parts) > 1 and all(parts):
+        qs = [np1(x, names) for x in parts]
+        return {'anyOf': qs, 'ok': all(q['ok'] for q in qs)}
+    return np1(core, names)
+
+
+def np1(s, names):
+    """명사구 하나를 읽는다. 다 읽으면 ok: True, 남는 글자가 있으면 ok: False + rest."""
+    o = {}; t = s
+    def take(pat, fn, flags=0):
+        nonlocal t
+        m = re.search(pat, t, flags)
+        if m: fn(m); t = t[:m.start()] + ' ' + t[m.end():]
+        return m
+    # 이 카드 / 이 카드 이외
+    if take(r'このカード以外の?', lambda m: o.__setitem__('other', True)): pass
+    elif take(r'(?:フィールドの|墓地の|手札の|自分フィールドの)?このカード(?!名)', lambda m: o.__setitem__('self', True)): pass
+    take(r'他の', lambda m: o.__setitem__('other', True))
+    # 이름 제외: 「X」以外の
+    def ex(m): o.setdefault('exceptNames', []).extend(names[int(i)] for i in re.findall(r'「(\d+)」', m.group(0)))
+    take(r'(?:「\d+」)+以外の?', ex)
+    # 누구의
+    if take(r'自分・相手|お互い|自分及び相手|自分または相手|自分か相手', lambda m: o.__setitem__('whose', 'either')): pass
+    elif take(r'相手', lambda m: o.__setitem__('whose', 'opp')): pass
+    elif take(r'自分', lambda m: o.__setitem__('whose', 'self')): pass
+    elif take(r'元々の持ち主|持ち主', lambda m: o.__setitem__('whose', 'owner')): pass
+    # 위치
+    for ja, z in ZONES:
+        while ja in t:
+            o.setdefault('zones', [])
+            if z not in o['zones']: o['zones'].append(z)
+            t = t.replace(ja, ' ', 1)
+    # 표시 형식
+    for ja, (face, pos) in FACES:
+        if ja in t:
+            if face: o['face'] = face
+            if pos: o['pos'] = pos
+            t = t.replace(ja, ' ', 1); break
+    # 이름 · 카드군
+    def nm(m):
+        o.setdefault('names', []).append({'ja': names[int(m.group(1))], 'set': bool(m.group(2))})
+    while take(r'「(\d+)」(と名のついた|モンスター|カード|魔法|罠|[SXLP]モンスター|融合モンスター|儀式モンスター|チューナー)?', nm):
+        t2 = t  # 「X」モンスター 의 종류 단어는 아래에서 다시 읽어야 하므로 되돌려 놓는다
+        last = o['names'][-1]
+        if last['set']:
+            pass
+    # 종족 · 속성
+    for ja, ko in RACES.items():   # 긴 이름이 먼저 (獣戦士族 → 戦士族 → 獣族)
+        if ja in t: o.setdefault('races', []).append(ko); t = t.replace(ja, ' ')
+    for m in re.finditer(r'([%s])属性' % ATTRS, t): o.setdefault('attrs', []).append(ATTR_EN[m.group(1)])
+    t = re.sub(r'[%s]属性' % ATTRS, ' ', t)
+    # 레벨 · 랭크 · 공격력 · 수비력
+    def num(key):
+        def f(m):
+            cmp = {'以下': '<=', '以上': '>=', None: '='}[m.group(2)]
+            o[key] = [cmp, int(m.group(1))]
+        return f
+    take(r'レベル(\d+)(以下|以上)?', num('lv')); take(r'ランク(\d+)(以下|以上)?', num('rank')); take(r'リンク(\d+)(以下|以上)?', num('link'))
+    take(r'攻撃力(\d+)(以下|以上)?', num('atk')); take(r'守備力(\d+)(以下|以上)?', num('def'))
+    # 장수
+    def cnt(m):
+        o['n'] = int(m.group(1))
+        if m.group(2) == 'まで': o['upto'] = True
+        if m.group(2) == '以上': o['min'] = True
+    take(r'(\d+)[体枚](まで|以上)?', cnt)
+    take(r'全て|すべて', lambda m: o.__setitem__('all', True))
+    # 카드 종류
+    for ja, ko in TYPES:
+        if ja in t:
+            o.setdefault('types', [])
+            if ko not in o['types']: o['types'].append(ko)
+            t = t.replace(ja, ' ')
+    # 「X」モンスター 로 종류 단어를 이미 먹은 경우 보충
+    for m in re.finditer(r'「\d+」(モンスター|魔法|罠|カード|[SXLP]モンスター|融合モンスター|儀式モンスター|チューナー)', s):
+        ko = dict(TYPES).get(m.group(1))
+        if ko and ko not in o.setdefault('types', []): o['types'].append(ko)
+    rest = NP_NOISE.sub('', t)
+    if len([x for x in o.get('names', []) if not x['set']]) > 1: rest = rest or '(이름 여러 개)'
+    o['ok'] = not rest
+    if rest: o['rest'] = rest
+    return o
+
+
+# ---------------------------------------------------------------- 발동 조건
+PH = {'ドローフェイズ': 'draw', 'スタンバイフェイズ': 'standby', 'メインフェイズ1': 'main1', 'メインフェイズ2': 'main2', 'メインフェイズ': 'main',
+      'バトルフェイズ': 'battle', 'エンドフェイズ': 'end', 'ダメージステップ': 'damage', 'ターン': None}
+WHO = {'自分・相手': 'either', 'お互い': 'either', '自分': 'self', '相手': 'opp', '': 'either'}
+SUMMON = {'召喚・特殊召喚': ['ns', 'ss'], '召喚・反転召喚・特殊召喚': ['ns', 'flip', 'ss'], '召喚・反転召喚': ['ns', 'flip'], '反転召喚・特殊召喚': ['flip', 'ss'],
+          '通常召喚': ['ns'], '特殊召喚': ['ss'], '反転召喚': ['flip'], 'アドバンス召喚': ['adv'], '融合召喚': ['fusion'], 'S召喚': ['synchro'], 'シンクロ召喚': ['synchro'],
+          'X召喚': ['xyz'], 'エクシーズ召喚': ['xyz'], 'L召喚': ['link'], 'リンク召喚': ['link'], '儀式召喚': ['ritual'], 'P召喚': ['pendulum'], 'ペンデュラム召喚': ['pendulum'], '召喚': ['ns']}
+SUMRE = '|'.join(sorted(map(re.escape, SUMMON), key=len, reverse=True))
+CAUSE = [('戦闘・効果で', ['battle', 'effect']), ('戦闘または効果で', ['battle', 'effect']), ('戦闘及び効果で', ['battle', 'effect']), ('戦闘または相手の効果で', ['battle', 'oppEffect']), ('相手の効果で', ['oppEffect']),
+         ('相手によって', ['opp']), ('戦闘によって', ['battle']), ('効果によって', ['effect']), ('カードの効果で', ['effect']), ('カードの効果によって', ['effect']), ('戦闘で', ['battle']), ('効果で', ['effect'])]
+TAIL = r'(?:場合|時)に?$'
+
+
+def subject(s, names):
+    return np(s, names) if s else {'ok': True}
+
+
+PHPRE = re.compile(r'^((?:自分・相手|お互い|自分|相手)?の?(?:メインフェイズ1|メインフェイズ2|メインフェイズ|バトルフェイズ|エンドフェイズ|スタンバイフェイズ|ドローフェイズ|ターン)(?:開始時|終了時)?に)、?(?=.{4,})')
+
+
+def cond_parse(ja0):
+    """조건 절 → 구조의 목록 (앞에 붙은 페이즈 절은 따로 뗀다)."""
+    s = re.sub(r'^また、', '', ja0.strip().rstrip('、,'))
+    m = PHPRE.match(s.translate(Z2H))
+    if m and not re.fullmatch(r'\d+度', s.translate(Z2H)[m.end():]):
+        a = cond_parse1(s[:m.end(1)]); b = cond_parse1(s[m.end():])
+        if a['t'] == 'phase': return [a, b]
+    return [cond_parse1(s)]
+
+
+def cond_parse1(ja0):
+    """조건 절 하나 → 구조. 읽지 못하면 {'t': 'raw'}."""
+    s, names = mask(ja0.strip().rstrip('、,'))
+    m = re.fullmatch(r'(?:自分・相手ターンに|自分ターンに|相手ターンに)?1ターンに(\d+)度(?:だけ)?、?', s)
+    if m: return {'t': 'softLimit', 'n': int(m.group(1)), 'turn': 'opp' if s.startswith('相手') else 'self' if s.startswith('自分ターン') else 'either'}
+    # 페이즈 · 턴
+    m = re.fullmatch(r'(自分・相手|お互い|自分|相手)?の?((?:メインフェイズ1|メインフェイズ2|メインフェイズ|バトルフェイズ|エンドフェイズ|スタンバイフェイズ|ドローフェイズ|ダメージステップ|ターン)(?:(?:及び|・)(?:メインフェイズ|バトルフェイズ|エンドフェイズ|スタンバイフェイズ))*)(開始時|終了時|時)?に?(?:(\d+)度)?', s)
+    if m:
+        ph = [PH[x] for x in re.split(r'及び|・', m.group(2)) if PH.get(x)]
+        o = {'t': 'phase', 'turn': WHO[m.group(1) or '']}
+        if ph: o['phase'] = ph
+        if m.group(3) in ('開始時', '終了時'): o['at'] = 'start' if m.group(3) == '開始時' else 'end'
+        if m.group(4): o['n'] = int(m.group(4))
+        return o
+    # 이 턴에 그런 일이 있었는가: 「…が手札に戻った自分・相手ターンに」
+    m = re.fullmatch(r'(.+?)(た)(自分・相手|自分|相手)?ターンに', s)
+    if m:
+        ev = event_parse(m.group(1) + 'た場合', names)
+        if ev: ev.update({'t': 'happened', 'turn': WHO[m.group(3) or '']}); ev.pop('timing', None); return ev
+    # 상태: 「…が…に存在する場合」
+    m = re.fullmatch(r'(.+?)が(.+?)に(?:表側表示で)?(存在する|存在しない|存在し)(?:場合|限り|時)に?', s)
+    if m:
+        sub = subject(m.group(1), names); loc = np(m.group(2), names)
+        if 'zones' in loc and loc['ok']:
+            o = {'t': 'state', 'subj': sub, 'in': loc['zones'], 'exists': m.group(3) != '存在しない'}
+            if loc.get('whose'): o['whose'] = loc['whose']
+            o['ok'] = sub['ok']
+            return o
+    # 상태: 「(自分・相手)フィールドに…が存在する場合」
+    m = re.fullmatch(r'((?:自分・相手|お互い|自分|相手)?の?(?:フィールド上?|墓地|手札|メインモンスターゾーン|モンスターゾーン|魔法＆罠ゾーン|フィールドゾーン|Pゾーン|EXモンスターゾーン))に(.+?)が(?:表側表示で)?(存在する|存在しない|存在せず)(?:場合|限り|時)に?', s)
+    if m:
+        loc = np(m.group(1), names); sub = subject(m.group(2), names)
+        o = {'t': 'state', 'subj': sub, 'in': loc.get('zones', []), 'exists': m.group(3) == '存在する', 'ok': sub['ok'] and loc['ok']}
+        if loc.get('whose'): o['whose'] = loc['whose']
+        return o
+    # 상태: 장착 · 엑시즈 소재
+    m = re.fullmatch(r'このカードが(.*?)(装備カード|装備魔法カード)を装備している(?:場合|限り)に?', s)
+    if m:
+        o = {'t': 'state', 'subj': {'self': True, 'ok': True}, 'has': 'equip', 'ok': True}
+        if m.group(1): q = np(m.group(1), names); o['of'] = q; o['ok'] = q['ok']
+        return o
+    m = re.fullmatch(r'このカードが(.*?)装備(?:されて|カード扱いで装備されて|カード扱いとして装備されて)いる(?:場合|限り)に?', s)
+    if m:
+        o = {'t': 'state', 'subj': {'self': True, 'ok': True}, 'is': 'equipped', 'ok': True}
+        g = m.group(1).rstrip('に')
+        if g: q = np(g, names); o['host'] = q; o['ok'] = q['ok']
+        return o
+    m = re.fullmatch(r'このカードが(.*?)を(?:X|エクシーズ)素材として(?:いる|持っている)(?:場合|限り)に?', s)
+    if m:
+        q = np(m.group(1), names); return {'t': 'state', 'subj': {'self': True, 'ok': True}, 'has': 'material', 'of': q, 'ok': q['ok']}
+    if re.fullmatch(r'このカードが(?:X|エクシーズ)素材を持っている(?:場合|限り)に?', s): return {'t': 'state', 'subj': {'self': True, 'ok': True}, 'has': 'material', 'ok': True}
+    if re.fullmatch(r'このカードに(?:X|エクシーズ)素材が(?:無い|ない)(?:場合|限り)に?', s): return {'t': 'state', 'subj': {'self': True, 'ok': True}, 'has': 'material', 'exists': False, 'ok': True}
+    ev = event_parse(s, names)
+    if ev: return ev
+    return {'t': 'raw', 'ok': False}
+
+
+def event_parse(s, names):
+    """「…が…した場合 / 時」: 무슨 일이 일어났는가."""
+    m0 = re.search(r'(場合|時)に?$', s)
+    if not m0: return None
+    timing = 'if' if m0.group(1) == '場合' else 'when'
+    b = s[:m0.start()]
+    out = lambda d: dict({'t': 'event', 'timing': timing}, **d)
+    def fin(sub, d):
+        d['subj'] = sub; d['ok'] = bool(sub.get('ok')) and d.get('ok', True)
+        return out(d)
+    # 공격 선언
+    m = re.fullmatch(r'(.*?)の?(直接)?攻撃宣言', b)
+    if m: return fin(subject(m.group(1), names), dict({'ev': 'attack'}, **({'direct': True} if m.group(2) else {})))
+    # 효과의 발동: 「相手が(…の)効果を発動した」
+    m = re.fullmatch(r'(自分・相手|お互い|自分|相手)?が?(.*?)(?:の効果|カード|効果)を発動した', b)
+    if m and ('効果' in b or 'カード' in b):
+        o = {'ev': 'activate', 'by': WHO[m.group(1) or ''], 'ok': True}
+        g = m.group(2)
+        if g:
+            zs = [z for ja, z in ZONES if ja in g]
+            kinds = [k for ja, k in (('モンスター', 'monster'), ('魔法', 'spell'), ('罠', 'trap')) if ja in g]
+            rest = g
+            for ja, _ in ZONES: rest = rest.replace(ja, '')
+            rest = re.sub(r'モンスター|魔法|罠|カード|[の・及びまたは、]', '', rest)
+            if zs: o['at'] = zs
+            if kinds: o['kinds'] = kinds
+            if rest: q = np(g, names); o['of'] = q; o['ok'] = q['ok']
+        return out(o)
+    # 주어 が 동사
+    m = re.fullmatch(r'(.+?)が(.+)', b)
+    if not m: return None
+    sub = subject(m.group(1), names); v = m.group(2)
+    cause = None
+    for ja, c in CAUSE:
+        if ja in v: cause = c; v = v.replace(ja, '', 1); break
+    d = {}
+    if cause: d['cause'] = cause
+    # 소환
+    mm = re.fullmatch(r'(%s)(?:に成功)?(?:した|された|されて)' % SUMRE, v)
+    if mm: d.update({'ev': 'summon', 'how': SUMMON[mm.group(1)]}); return fin(sub, d)
+    mm = re.fullmatch(r'(.+?)(?:から|の効果で)?(%s)(?:に成功)?(?:した|された)' % SUMRE, v)
+    if mm:
+        q = np(mm.group(1), names)
+        if q['ok'] and q.get('zones'): d.update({'ev': 'summon', 'how': SUMMON[mm.group(2)], 'from': q['zones']}); return fin(sub, d)
+    if re.fullmatch(r'リバースした', v): d['ev'] = 'flip'; return fin(sub, d)
+    # 이동: (어디에서) 어디로
+    MV = [(r'墓地へ送られた', 'gy', 'send'), (r'墓地に送られた', 'gy', 'send'), (r'除外された', 'ban', 'banish'), (r'ゲームから除外された', 'ban', 'banish'),
+          (r'手札に戻った', 'hand', 'bounce'), (r'手札に戻された', 'hand', 'bounce'), (r'手札に加わった', 'hand', 'add'), (r'デッキに戻った', 'deck', 'todeck'), (r'デッキに戻された', 'deck', 'todeck'),
+          (r'破壊された', None, 'destroy'), (r'破壊され墓地へ送られた', 'gy', 'destroy'), (r'破壊されて墓地へ送られた', 'gy', 'destroy'), (r'リリースされた', None, 'release'),
+          (r'捨てられた', 'gy', 'discard'), (r'手札から捨てられた', 'gy', 'discard'), (r'EXデッキに表側表示?で?加わった', 'extra', 'toExtra'), (r'フィールドから離れた', None, 'leave')]
+    for pat, to, how in MV:
+        mm = re.fullmatch(r'(?:(.+?)から)?' + pat, v)
+        if mm:
+            d.update({'ev': 'move', 'how': how})
+            if to: d['to'] = to
+            if mm.group(1):
+                q = np(mm.group(1), names)
+                if not (q['ok'] and q.get('zones')): d['ok'] = False
+                else: d['from'] = q['zones']
+            if how == 'leave': d['from'] = ['field']
+            return fin(sub, d)
+    # 전투
+    mm = re.fullmatch(r'(相手)?(?:モンスター)?を破壊(?:した|し墓地へ送った)', v)
+    if mm and cause == ['battle']: d.update({'ev': 'battleDestroy'}); return fin(sub, d)
+    mm = re.fullmatch(r'(相手|自分)に戦闘ダメージを与えた', v)
+    if mm: d.update({'ev': 'battleDamage', 'to': WHO[mm.group(1)]}); d.pop('cause', None); return fin(sub, d)
+    if re.fullmatch(r'攻撃対象に選択された', v): d['ev'] = 'attacked'; return fin(sub, d)
+    if re.fullmatch(r'(?:相手の)?効果の対象になった', v): d['ev'] = 'targeted'; return fin(sub, d)
+    return None
+
+
+# ---------------------------------------------------------------- 횟수 제한
+def limits_parse(card):
+    """카드의 횟수 제한 문장 → 효과 번호별 제한."""
+    by = {}
+    for l in card.get('limits') or []:
+        s = l['ja'].translate(Z2H)
+        for part in re.split(r'(?<=できず)、|(?<=できない)。', s):
+            if not part: continue
+            per = 'duel' if 'デュエル中' in part else 'turn' if 'ターンに' in part else None
+            mn = re.search(r'(\d+)(?:度|枚|回)', part)
+            if not per or not mn: continue
+            n = int(mn.group(1))
+            keys = re.search(r'([%s]+)の(?:モンスター|P|ペンデュラム)?効果' % CIRC, part)
+            base = {'per': per, 'scope': 'name', 'n': n}
+            if re.search(r'(?:このカード名のカード|」)は1ターンに1枚しか発動できな?', part):
+                by.setdefault('act', dict(base, what='activation')); continue
+            if '特殊召喚' in part and '効果' not in part:
+                by.setdefault('proc', dict(base, what='summon')); continue
+            if keys:
+                ks = list(keys.group(1))
+                group = 'いずれか1つ' in part and len(ks) > 1
+                for k in ks:
+                    o = dict(base)
+                    if group: o['group'] = ks
+                    if '同一チェーン上では発動できない' in s: o['oncePerChain'] = True
+                    by[k] = o
+            elif re.search(r'(?:このカード名|」)の(?:モンスター|P|ペンデュラム)?効果は', part):
+                by['*'] = dict(base, group='*')
+    return by
+
+
+def eff_limit(e, card_limits):
+    k = e.get('key')
+    lim = card_limits.get(k) or card_limits.get('*')
+    if e.get('kind') == 'act' or k in ('発動', 'A'): lim = card_limits.get('act') or lim
+    ja = (e.get('ja') or '').translate(Z2H)
+    if not lim:
+        m = re.search(r'デュエル中に(\d+)度', ja)
+        if m: lim = {'per': 'duel', 'scope': 'name' if 'このカード名' in ja else 'card', 'n': int(m.group(1))}
+    if not lim:
+        m = re.search(r'フィールド上に表側表示で存在する限り(\d+)度', ja)
+        if m: lim = {'per': 'faceup', 'scope': 'card', 'n': int(m.group(1))}
+    if not lim:
+        m = re.search(r'1ターンに(\d+)度', ja)
+        if m: lim = {'per': 'turn', 'scope': 'card', 'n': int(m.group(1))}
+    return lim
+
+
+# ---------------------------------------------------------------- 처리 동작: 이동 · 제약
+# 동사 → (도착지, 방법). 출발지는 대상(obj)의 zones 에서 온다.
+MOVE = {'ss': ('mz', 'summon'), 'add': ('hand', 'add'), 'destroy': ('gy', 'destroy'), 'banish': ('ban', 'banish'), 'send': ('gy', 'send'),
+        'todeck': ('deck', 'todeck'), 'draw': ('hand', 'draw'), 'bounce': ('hand', 'bounce'), 'discard': ('gy', 'discard'), 'release': ('gy', 'release'),
+        'equip': ('st', 'equip'), 'attach': ('material', 'attach'), 'detach': ('gy', 'detach'), 'exsummon': ('mz', 'summon'), 'mill': ('gy', 'send'), 'excavate': (None, 'excavate')}
+WHAT = [('エクストラデッキから特殊召喚|EXデッキから特殊召喚', 'ssExtra'), ('特殊召喚', 'ss'), ('通常召喚|召喚・反転召喚|召喚', 'ns'), ('バトルフェイズを行えない|バトルフェイズを行う事ができない', 'battlePhase'),
+        ('直接攻撃', 'directAttack'), ('攻撃できない|攻撃宣言できない|攻撃する事ができない', 'attack'), ('効果を発動できない|発動できない|発動する事ができない', 'activate'),
+        ('セットできない', 'set'), ('表示形式を変更できない', 'changePos'), ('リリースできない', 'release'), ('ドロー', 'draw'), ('手札に加え', 'add')]
+
+
+def lock_parse(ja0):
+    """「~할 수 없다」 제약 → 누구에게 · 무엇을 · 예외 · 언제까지 · 언제부터."""
+    s, names = mask(ja0)
+    if not re.search(r'できない|行えない|できず|しか', s): return None
+    o = {}
+    o['since'] = 'actTurn' if re.search(r'(?:この効果|このカード)を発動するターン|この効果を使用するターン', s) else 'after' if re.search(r'発動後', s) else 'now'
+    if re.search(r'ターン終了時まで|このターン|発動するターン|使用するターン', s): o['until'] = 'eot'
+    elif re.search(r'次の(?:自分|相手)?の?ターン(?:の)?終了時まで', s): o['until'] = 'nextEot'
+    elif re.search(r'デュエル中', s): o['until'] = 'duel'
+    elif re.search(r'存在する限り|限り', s): o['until'] = 'whileOn'
+    m = re.search(r'(自分|相手|お互い)は', s)
+    if m: o['who'] = WHO[m.group(1)]
+    elif re.search(r'この効果で特殊召喚したモンスター|このカード|そのモンスター|このトークン', s): o['who'] = 'card'
+    for pat, w in WHAT:
+        if re.search(pat, s): o['what'] = w; break
+    m = re.search(r'(?:自分|相手|お互い)は(.+?)しか(?:EXデッキから|エクストラデッキから)?(?:特殊召喚|召喚|発動)', s)
+    if m:
+        q = np(m.group(1), names); o['only'] = q
+    o['ok'] = bool(o.get('what') and o.get('who') and (o.get('until') or o['who'] == 'card') and ('only' not in o or o['only']['ok']))
+    return o
+
+
+def slim(o):
+    """화면용 문장을 떼어 낸다 (구조만 남김)."""
+    if isinstance(o, dict): return {k: slim(v) for k, v in o.items() if k not in ('ja', 'ko', 'actKo', 'targetKo', 'label', 'koDiff', 'koOld', 'src', 'tgtSrc', 'actKoSrc', 'preKo', 'preKo1', 'preKo1Src', 'bullets')}
+    if isinstance(o, list): return [slim(x) for x in o]
+    return o
+
+
+def build(report=False):
+    cards = {}; st = collections.Counter(); miss = collections.defaultdict(collections.Counter)
+    for f in sorted(glob.glob(os.path.join(DEFS, '[0-9]*.json'))):
+        for kid, c in json.load(open(f, encoding='utf-8')).items():
+            lims = limits_parse(c)
+            effs = []
+            for e in c.get('effs', []):
+                o = {'key': e['key'], 'kind': e['kind'], 'ss': e['ss'], 'zone': e['zone'], 'opt': e['opt']}
+                for k in ('dmg', 'tgt', 'simul', 'chain'):
+                    if k in e: o[k] = e[k]
+                lim = eff_limit(e, lims)
+                if lim: o['limit'] = lim; st['limit'] += 1; st['limit:' + lim['per']] += 1
+                # 발동 조건
+                when = []
+                for x in e.get('cond') or []:
+                    st['cond'] += 1
+                    ps = cond_parse(x['ja'])
+                    if ps[0]['t'] == 'softLimit':
+                        p = ps[0]
+                        if 'limit' not in o: o['limit'] = {'per': 'turn', 'scope': 'card', 'n': p['n']}
+                        if p['turn'] != 'either': when.append({'t': 'phase', 'turn': p['turn'], 'ok': True})
+                        st['cond.ok'] += 1; continue
+                    for p in ps: p.setdefault('ok', True)
+                    if all(p['ok'] for p in ps): st['cond.ok'] += 1
+                    else:
+                        for p in ps:
+                            if not p['ok']: p['ja'] = x['ja']
+                        nm = re.sub(r'\d+', '#', re.sub(r'「[^」]*」', 'N', x['ja'].translate(Z2H)))
+                        miss['cond'][nm] += 1
+                    when.extend(ps)
+                if when: o['when'] = when
+                if e.get('cost'): o['cost'] = slim(e['cost'])
+                if e.get('target'): o['target'] = slim(e['target'])
+                steps = []
+                for s in e.get('steps', []):
+                    acts = []
+                    for a in s.get('acts', []):
+                        b = slim(a); v = a.get('v'); st['act'] += 1
+                        if v in MOVE:
+                            to, how = MOVE[v]; frm = (a.get('obj') or {}).get('zones')
+                            mv = {'how': how}
+                            if to: mv['to'] = to
+                            if frm: mv['from'] = frm
+                            elif v == 'draw': mv['from'] = ['deck']
+                            elif v == 'detach': mv['from'] = ['material']
+                            b['mv'] = mv; st['act.ok'] += 1; st['act.move'] += 1
+                        elif v == 'restrict':
+                            st['lock'] += 1
+                            lk = lock_parse(a['ja'])
+                            if lk and lk['ok']: b['lock'] = lk; st['lock.ok'] += 1; st['act.ok'] += 1
+                            else:
+                                if lk: b['lock'] = lk
+                                b['ok'] = False; b['ja'] = a['ja']
+                                miss['lock'][re.sub(r'\d+', '#', re.sub(r'「[^」]*」', 'N', a['ja'].translate(Z2H)))] += 1
+                        elif v is None:
+                            b['ok'] = False; b['ja'] = a['ja']
+                        else: st['act.ok'] += 1
+                        acts.append(b)
+                    steps.append({'seq': s.get('seq'), 'acts': acts})
+                if steps: o['steps'] = steps
+                effs.append(o); st['eff'] += 1
+            cards[kid] = {'name': c['name']['ko'], 'ja': c['name'].get('ja', ''), 'effs': effs}
+            st['card'] += 1
+    idx = json.load(open(os.path.join(DEFS, 'index.json'), encoding='utf-8'))
+    out = {'schema': 1, 'built': idx.get('built'), 'basis': idx.get('basis'), 'cards': cards}
+    json.dump(out, open(OUT, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+    pct = lambda a, b: '%d / %d (%.1f%%)' % (st[a], st[b], 100 * st[a] / max(1, st[b]))
+    print('카드 %d장 · 효과 %d개 → %s (%.1f MB)' % (st['card'], st['eff'], os.path.relpath(OUT, ROOT), os.path.getsize(OUT) / 1e6))
+    print('발동 조건 구조화:', pct('cond.ok', 'cond'))
+    print('처리 동작 구조화:', pct('act.ok', 'act'), '· 그중 이동', st['act.move'])
+    print('제약(할 수 없다) 구조화:', pct('lock.ok', 'lock'))
+    print('횟수 제한이 있는 효과:', st['limit'], '· 턴', st['limit:turn'], '· 듀얼', st['limit:duel'], '· 앞면인 동안', st['limit:faceup'])
+    if report:
+        for k in miss:
+            print('\n== 읽지 못한 %s: %d종' % (k, len(miss[k])))
+            for s, n in miss[k].most_common(40): print('  %4d  %s' % (n, s))
+    return st
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(); ap.add_argument('--report', action='store_true')
+    build(ap.parse_args().report)
