@@ -131,7 +131,7 @@ function duMove(id, z, opt = {}) {
     c.ctrl = p;
     if (opt.face) c.face = opt.face;
     if (opt.pos) c.pos = opt.pos;
-    if (!fromField) { c.turn = DU.turnNo; delete c.eq; delete c.fu; delete c.pz; }
+    if (!fromField) { c.turn = DU.turnNo; c.fromZ = f.z; delete c.eq; delete c.fu; delete c.pz; }
     if (zz === 'emz') DU.emz[idx] = c;
     else if (zz === 'fz') { const old = DU.p[p].fz; DU.p[p].fz = c; if (old) { DU.p[old.own].gy.push({ id: old.id, kid: old.kid, own: old.own, ctrl: old.own, face: 'up', pos: 'atk' }); duLog(`${duPN(p)}의 필드 존에 있던 「${duName(old)}」은(는) 묘지로 보내졌습니다.`); } }
     else DU.p[p][zz][idx] = c;
@@ -207,11 +207,22 @@ function duJudge(extra) {
   return duBridge(links, out, DU.ev, () => { const vo = validateOut(); CH._vo = vo; const v = validateChain(vo); const sim = simulate(v); return { v, sim, links }; });
 }
 // 보드에서 일어난 일(소환·파괴·묘지로 등)로 유발되는 효과를 찾아 우선권 순서로 정리
-function duEv(type, c, x) { if (c && c.kid && type === 'summon' && DU && !(x && x.flipOnly)) { const sub = x && x.sub; (DU.slog = DU.slog || []).push({ cid: c.id, kid: c.kid, p: c.ctrl, kind: sub === 'special' ? 'ss' : sub === 'flip' ? 'flip' : 'ns', from: c.fromZ || null, turn: DU.turnNo }); }
+function duEv(type, c, x) {
+  if (c && c.kid && DU) {
+    const AS = { '융합': 'fusion', '싱크로': 'synchro', '엑시즈': 'xyz', '링크': 'link', '의식': 'ritual', '펜듈럼': 'pendulum' };
+    const base = { cid: c.id, kid: c.kid, own: c.own, ctrl: c.ctrl, up: c.face !== 'down', pos: c.pos };
+    if (type === 'summon') { const sub = x && x.sub, kinds = x && x.flipOnly ? ['flipped'] : sub === 'special' ? ['ss'].concat(AS[x.as] ? [AS[x.as]] : []) : sub === 'flip' ? ['flip', 'flipped'] : ['ns'].concat(c.adv ? ['adv'] : []); duFact(Object.assign({ k: 'summon', kinds, from: c.fromZ || null }, base)); }
+    else if (type === 'attackDecl') duFact(Object.assign({ k: 'attack', direct: !!(x && x.direct) }, base));
+    else if (type === 'battleWin') duFact(Object.assign({ k: 'battleDestroy', cause: 'battle' }, base));
+    else if (type === 'battleDmg' && !(x && x.effect)) duFact(Object.assign({ k: 'battleDamage', cause: 'battle' }, base));
+  }
+  if (c && c.kid && type === 'summon' && DU && !(x && x.flipOnly)) { const sub = x && x.sub; (DU.slog = DU.slog || []).push({ cid: c.id, kid: c.kid, p: c.ctrl, kind: sub === 'special' ? 'ss' : sub === 'flip' ? 'flip' : 'ns', from: c.fromZ || null, turn: DU.turnNo }); }
   if (c && c.kid && type === 'summon') { try { duRuleEv({ ev: 'summon', cid: c.id, flip: !!(x && (x.sub === 'flip' || x.flipOnly)) }); } catch (e) {} } if (!c || !c.kid) return; (DUI.evq = DUI.evq || []).push(Object.assign({ type, cid: c.id }, x || {})); }
 function duTrigScan(phaseOnly) {
   const evq = DUI.evq || []; DUI.evq = [];
-  if (!evq.length && !phaseOnly) return;
+  const nf = (DU.facts || []).slice(DU.factsSeen || 0); DU.factsSeen = (DU.facts || []).length;
+  if (!evq.length && !phaseOnly && !nf.length) return;
+  const before = new Set(DUI.trig.map(x => x.cid + ':' + x.eff));
   const out = duOut();
   const board = new Map(out.map(o => ['B' + o.uid, { id: 'B' + o.uid, m: o.m, kid: o.kid, ctrl: o.ctrl, loc: o.loc, out: o }]));
   const events = evq.map(e => { const b = board.get('B' + e.cid); return b ? Object.assign({ id: b.id, b, pos: 1, i: 0 }, e) : null; }).filter(Boolean);
@@ -223,6 +234,14 @@ function duTrigScan(phaseOnly) {
     if (DUI.trig.some(x => x.cid === cid && x.eff === t.eff) || used.has(cid + ':' + t.eff)) continue;
     const p = duOnField(f.z) ? f.c.ctrl : f.c.own;
     DUI.trig.push({ cid, eff: t.eff, p, opt: !!t.opt, missed: !!t.missed, respond: !!t.respond, reason: t.reason || '', label: t.e.label, text: t.e.text });
+  }
+  // 효과 정리 파일로 정할 수 있는 유발 효과는 파일의 판정을 따른다: 맞으면 올리고, 아니면 이번에 코어가 올린 것을 내린다
+  let ft = new Map(); try { ft = duFileTrig(nf); } catch (er) { ft = new Map(); }
+  for (const [key, r] of ft) {
+    const has = DUI.trig.some(x => x.cid + ':' + x.eff === key);
+    if (r.yes && !has && !used.has(key)) { const k2 = duOptKey(duFind(r.cid).c, r.e); if (k2 && DU.used[k2]) continue; DUI.trig.push({ cid: r.cid, eff: r.eff, p: r.p, opt: !!r.d.opt, missed: false, respond: false, reason: '', label: r.e.label, text: r.e.text, src: 'file' }); }
+    else if (r.yes && has) { const x = DUI.trig.find(y => y.cid + ':' + y.eff === key); if (x) x.src = 'file'; }
+    else if (!r.yes && has && !before.has(key)) DUI.trig = DUI.trig.filter(x => x.cid + ':' + x.eff !== key);
   }
   // 턴 플레이어 강제 → 비턴 플레이어 강제 → 턴 플레이어 임의 → 비턴 플레이어 임의
   const g = (t) => (t.respond ? 4 : (t.opt ? 2 : 0) + (t.p === DU.turn ? 0 : 1));
@@ -336,6 +355,17 @@ function duConfirm(chk, go) {
 }
 const DU_MOVE_KO = { gy: '묘지로 보냄', ban: '제외', hand: '패로 되돌림', deck: '덱으로 되돌림', extra: '엑스트라 덱으로 되돌림' };
 // 카드를 필드 밖으로 (how: destroy / release / discard / send / banish / hand / deck)
+// ---------- 일어난 일의 기록 (facts) ----------
+// 카드의 이동 · 소환 · 공격 · 전투 결과를 「누가 · 어디서 → 어디로 · 어떤 방법으로 · 무엇 때문에 · 무엇에 쓰여서」까지 남긴다.
+// 효과 정리 파일의 사건 조건(when 의 event / happened)은 이 기록에 대어 판정한다. 최근 두 턴 분을 보관한다.
+//   cause: 'battle' | 'effect' | 'cost' | 'material' | 없음(직접 옮김 — 모르는 것으로 보고 조건에 걸리지 않게 한다)
+function duFact(o) {
+  if (!DU) return;
+  DU.facts = DU.facts || [];
+  const l = DU.res ? DU.chain[DU.res.i] : null, f = { turn: DU.turnNo };
+  if (l && !o.cause) { f.cause = 'effect'; f.byCid = l.cid; f.byKid = l.kid; f.byP = l.p; }
+  DU.facts.push(Object.assign(f, o));
+}
 function duSend(id, how, opt = {}) {
   const f = duFind(id); if (!f) return;
   const c = f.c, nm = c.face === 'down' && duOnField(f.z) ? duName(c) : duName(c), fromField = duOnField(f.z);
@@ -345,6 +375,7 @@ function duSend(id, how, opt = {}) {
   const ctrlWas = c.ctrl, kidWas = c.kid, upWas = c.face !== 'down';
   if (!duMove(id, z, { bottom: how === 'deckB', face: opt.face })) return;
   if (kidWas) (DU.tlog = DU.tlog || []).push({ how, to: z, from: f.z, cid: c.id, kid: kidWas, ctrl: ctrlWas, own: c.own, fromField, up: upWas, turn: DU.turnNo });
+  if (kidWas) { const now = duFind(id); duFact(Object.assign({ k: 'move', cid: c.id, kid: kidWas, own: c.own, ctrl: ctrlWas, from: f.z, fromField, to: now ? now.z : null, how, up: upWas }, opt.battle ? { cause: 'battle' } : opt.cause ? { cause: opt.cause } : {}, opt.as ? { as: opt.as } : {}, opt.by != null && !DU.res ? { byP: opt.by } : {})); }
   duLog(`「${nm}」: ${DU_ZKO[f.z]} → ${ko}.`);
   if (how === 'destroy') duEv('destroy', c, { fromField, by, battle: !!opt.battle });
   if (how === 'release') duEv('release', c, { fromField, by });
@@ -361,7 +392,7 @@ function duDraw(p, n = 1) {
   const P = DU.p[p], got = [];
   for (let i = 0; i < n; i++) {
     if (P.noList) { const c = duMk(null, p); P.hand.push(c); got.push(c); }
-    else if (P.deck.length) { const c = P.deck.shift(); P.hand.push(c); got.push(c); }
+    else if (P.deck.length) { const c = P.deck.shift(); P.hand.push(c); got.push(c); if (c.kid) duFact({ k: 'move', cid: c.id, kid: c.kid, own: c.own, ctrl: c.own, from: 'deck', fromField: false, to: 'hand', how: 'draw', up: false }); }
     else { duMsg('err', `${duPN(p)}의 덱에 카드가 없어 드로우할 수 없습니다. 드로우해야 할 때 드로우하지 못하면 패배합니다.`); break; }
   }
   if (got.length) duLog(`${duPN(p)}: ${got.length}장 드로우.`);
@@ -391,6 +422,8 @@ function duSetPhase(ph) {
     if (DU.turnNo === 1) duMsg('info', '선공 첫 턴에는 드로우 페이즈의 일반 드로우를 하지 않습니다.');
     else duDraw(DU.turn, 1);
   }
+  // 「엔드 페이즈까지 컨트롤을 얻는다」: 엔드 페이즈에 원래 컨트롤러에게 돌아간다
+  if (ph === 'end' && (DU.ctlBack || []).length) { DU.ctlBack.filter(b => b.turn === DU.turnNo).forEach(b => { const y = duFind(b.cid); if (y && (y.z === 'mz' || y.z === 'emz') && y.c.ctrl !== b.to) { duControl(b.cid, b.to); duMsg('info', `「${duName(y.c)}」의 컨트롤이 ${duPN(b.to)}에게 돌아갑니다 (엔드 페이즈까지의 컨트롤).`); } }); DU.ctlBack = DU.ctlBack.filter(b => b.turn !== DU.turnNo); }
   if (ph === 'end') { const n = DU.p[DU.turn].hand.length; if (n > 6) duMsg('warn', `엔드 페이즈: ${duPN(DU.turn)}의 패가 ${n}장입니다. 턴을 끝낼 때 6장이 되도록 ${n - 6}장을 버려야 합니다.`); }
   duTrigScan(true);
   duAfter(false);
@@ -411,7 +444,7 @@ function duEndTurn() {
   DU.locks = DU.locks.filter(k => k.until === 'duel' || (k.until === 'next' && k.turn === DU.turnNo));
   if (DU.phase === 'battle') duBattleEnd();
   DU.tb = 0; DU.atkN = 0; DU.atkT = {}; DUI.rules = [];
-  DU.turn = duOther(DU.turn); DU.turnNo++; DU.tlog = []; DU.slog = []; DU.ns = 0; DU.used = {}; DU.atkd = {}; DU.posd = {}; DU.battle = null; DU.ev = null; DUI.trig = [];
+  DU.turn = duOther(DU.turn); DU.turnNo++; DU.tlog = []; DU.slog = []; DU.facts = (DU.facts || []).filter(t => t.turn >= DU.turnNo - 1); DU.factsSeen = DU.facts.length; DU.ns = 0; DU.used = {}; DU.atkd = {}; DU.posd = {}; DU.battle = null; DU.ev = null; DUI.trig = [];
   duLog(`──── ${DU.turnNo}턴: ${duPN(DU.turn)}의 턴 ────`);
   DU.phase = 'draw'; DUI.undo.push(DUI.undo.pop());
   duLog('드로우 페이즈 시작.');
@@ -628,22 +661,71 @@ function duWhenTest(w, c, p) {
     const nm = (k) => typeof k === 'number' ? String(k) : `${k.endsWith('.opp') ? '상대' : '자신'}의 ${k.startsWith('lp') ? 'LP' : '패의 장수'}`;
     return okc ? null : `${nm(w.a)}(${a})이(가) ${nm(w.b)}${typeof w.b === 'number' ? '' : `(${b})`}${{ '<': '보다 적어야', '>': '보다 많아야', '<=': ' 이하여야', '>=': ' 이상이어야', '=': '(이)어야' }[w.op]} 합니다.`;
   }
-  if (w.t === 'happened' && w.ev === 'move' && (w.window || 'thisTurn') === 'thisTurn') {
-    // at: 실제로 발동하는 시점 (없으면 그 턴 안이면 언제든)
+  if (w.t === 'happened' && (w.window === 'thisTurn' || w.window === 'nextTurn' || !w.window) && DU_FILE_EVS.includes(w.ev)) {
+    // 「…가 …된 턴에」「…된 다음 턴의 스탠바이 페이즈에」: 자격(window) 안에 그 일이 기록되어 있는지 + 발동 시점(at)
     if (w.at) { const ph = { main: ['main1', 'main2'] }[w.at.phase] || [w.at.phase]; if (!ph.includes(DU.phase)) return `${PHASE_KO[ph[0]] || w.at.phase}에 발동하는 효과입니다.`; if (w.at.turn === 'self' && DU.turn !== p) return '자신 턴에만 발동할 수 있습니다.'; if (w.at.turn === 'opp' && DU.turn === p) return '상대 턴에만 발동할 수 있습니다.'; }
-    // 「…가 …된 턴에」: 이번 턴의 이동 기록에서 찾는다
-    const hows = { bounce: ['hand'], add: ['hand'], destroy: ['destroy'], send: ['send', 'destroy', 'release', 'discard'], banish: ['banish'], release: ['release'], discard: ['discard'], todeck: ['deck', 'deckB'] }[w.how]; if (!hows) return null;
     if (w.turn === 'self' && DU.turn !== p) return '자신 턴에만 발동할 수 있습니다.';
     if (w.turn === 'opp' && DU.turn === p) return '상대 턴에만 발동할 수 있습니다.';
-    const hit = (DU.tlog || []).some(t => { if (t.turn !== DU.turnNo || !hows.includes(t.how)) return false; if (w.from && w.from.includes('field') && !t.fromField) return false;
-      const r = duNpOk(Object.assign({}, w.subj, { self: false }), { c: { id: -1, kid: t.kid, ctrl: t.ctrl, own: t.own, face: t.up ? 'up' : 'down', pos: 'atk' }, z: t.from || (t.fromField ? 'mz' : 'gy') }, p, null);
-      return r !== false && (!w.subj.self || t.cid === c.id); });
-    return hit ? null : '이 턴에 아직 조건이 되는 일이 일어나지 않았습니다.';
+    const turn = w.window === 'nextTurn' ? DU.turnNo - 1 : DU.turnNo;
+    let unknown = false; const hit = (DU.facts || []).some(t => { if (t.turn !== turn) return false; const r = duFactMatch(w, t, c, p); if (r === null) unknown = true; return r === true; });
+    return hit || unknown ? null : (w.window === 'nextTurn' ? '지난 턴에 조건이 되는 일이 일어나지 않았습니다.' : '이 턴에 아직 조건이 되는 일이 일어나지 않았습니다.');
   }
   return null;
 }
 // 발동하는 턴 전체에 걸리는 제약 (「이 효과를 발동하는 턴에, 자신은 …할 수 없다」)
 const duActLocks = (d) => (d && d.steps || []).flatMap(st => st.acts).map(a => a.lock).filter(lk => lk && lk.ok && lk.since === 'actTurn' && lk.who !== 'card');
+// 사건 조건 하나(w)가 기록 하나(t)에 맞는가. c: 그 효과의 카드, p: 그 효과의 플레이어. 맞으면 true, 아니면 false, 여기서 판정하지 않는 사건이면 null
+function duFactMatch(w, t, c, p) {
+  const pseudo = (z) => ({ c: { id: t.cid, kid: t.kid, own: t.own, ctrl: t.ctrl, face: t.up === false ? 'down' : 'up', pos: t.pos || 'atk' }, z });
+  const subj = (z) => { const q = w.subj; if (!q) return true; if (q.self && t.cid !== c.id) return false; return duNpOk(Object.assign({}, q, { self: false }), pseudo(z), p, c) !== false; };
+  const causeOk = () => { if (!w.cause) return true; if (!t.cause) return true;   // 직접 옮긴 것: 원인을 모르므로 걸러 내지 않는다
+    return w.cause.some(k => k === 'battle' ? t.cause === 'battle' : k === 'effect' ? t.cause === 'effect' : k === 'oppEffect' ? t.cause === 'effect' && t.byP != null && t.byP !== p : k === 'opp' ? t.byP != null && t.byP !== p && (t.cause === 'effect' || t.cause === 'battle') : false); };
+  const byOk = () => !w.byEffectOf || t.byKid == null || duNpOk(w.byEffectOf, { c: { id: t.byCid, kid: t.byKid, own: t.byP, ctrl: t.byP, face: 'up', pos: 'atk' }, z: 'mz' }, p, c) !== false;
+  if (w.ev === 'summon') {
+    if (t.k !== 'summon' || !w.how.some(h => t.kinds.includes(h))) return false;
+    if (w.from && t.from && !w.from.some(z => z === 'field' ? duOnField(t.from) : z === t.from)) return false;
+    return subj('mz') && causeOk() && byOk();
+  }
+  if (w.ev === 'flip') return t.k === 'summon' && t.kinds.includes('flipped') && subj('mz');
+  if (w.ev === 'move') {
+    if (t.k !== 'move') return false;
+    const how = w.how === 'send' ? t.to === 'gy' : w.how === 'destroy' ? t.how === 'destroy' : w.how === 'banish' ? t.to === 'ban' : w.how === 'bounce' ? t.to === 'hand' && t.fromField : w.how === 'add' ? t.to === 'hand'
+      : w.how === 'todeck' ? (t.to === 'deck' || (t.to === 'extra' && t.how !== 'send')) : w.how === 'release' ? t.how === 'release' : w.how === 'discard' ? t.how === 'discard' : w.how === 'leave' ? !!t.fromField : w.how === 'toExtra' ? t.to === 'extra' : null;
+    if (how === null) return null; if (!how) return false;
+    if (w.to && t.to !== w.to) return false;
+    if (w.from && !w.from.some(z => z === 'field' ? t.fromField : z === 'mz' ? (t.from === 'mz' || t.from === 'emz') : z === t.from)) return false;
+    if (w.as && t.as !== w.as) return false;
+    if (w.exceptHow && w.exceptHow.includes(t.how)) return false;
+    return subj(t.from) && causeOk() && byOk();
+  }
+  if (w.ev === 'attack') return t.k === 'attack' && (!w.direct || t.direct) && subj('mz');
+  if (w.ev === 'battleDestroy') return t.k === 'battleDestroy' && subj('mz');
+  if (w.ev === 'battleDamage') return t.k === 'battleDamage' && subj('mz');
+  return null;
+}
+const DU_FILE_EVS = ['summon', 'move', 'flip', 'attack', 'battleDestroy', 'battleDamage'];
+// 새로 일어난 일(facts)에 대해, 효과 정리 파일로 유발 여부를 정할 수 있는 효과를 판정한다.
+// 반환: Map('카드id:효과번호' → { yes, p, e, d }). 조건을 전부 구조로 읽은 유발 효과만 들어간다 — 나머지는 코어의 판정을 그대로 쓴다.
+function duFileTrig(facts) {
+  const res = new Map(); if (!DFX || !facts.length) return res;
+  for (const x of duAll()) {
+    const c = x.c; if (!c.kid || !DFX[c.kid]) continue;
+    const onF = duOnField(x.z); if (onF && c.face === 'down') continue;
+    const p = onF ? c.ctrl : c.own, cur = { hand: 'hand', gy: 'gy', ban: 'banished' }[x.z] || (onF ? 'field' : x.z);
+    let effs; try { effs = duEffs(c); } catch (er) { continue; }
+    effs.forEach((e, i) => {
+      const d = duDef(c, e); if (!d || d.kind !== 'trigger' || d.zone !== cur) return;
+      const ws = d.when || [], evs = ws.filter(w => w.t === 'event'); if (!evs.length || ws.some(w => !w.ok) || evs.some(w => !DU_FILE_EVS.includes(w.ev))) return;
+      if (onF && (x.z === 'st' || x.z === 'fz') && duIsMon(c) && !c.pz) return;   // 마법 & 함정 존에 놓인 몬스터의 몬스터 효과는 유발되지 않는다 (코어에 맡김)
+      let hit = null, unknown = false;
+      for (const t of facts) for (const w of evs) { const r = duFactMatch(w, t, c, p); if (r === null) unknown = true; else if (r && !hit) hit = t; }
+      if (unknown) return;
+      const rest = ws.filter(w => w.t !== 'event' && w.t !== 'target' && w.t !== 'declare').every(w => { try { return !duWhenTest(w, c, p); } catch (er) { return true; } });
+      res.set(c.id + ':' + i, { yes: !!hit && rest, p, e, d, cid: c.id, eff: i });
+    });
+  }
+  return res;
+}
 // 듀얼 중 N번 제한의 기록 키 (턴이 바뀌어도 지워지지 않는다)
 const duDuelKey = (c, e, d) => d.limit.scope === 'card' ? `D:${c.id}:${d.key}` : `D:${duName(c)}:${d.limit.group === '*' ? '*' : Array.isArray(d.limit.group) ? d.limit.group.join('') : d.key}`;
 // 발동 조건 중 「지금 필드가 어떤 상태인가」를 따지는 것. 정리 파일에 있으면 그것으로, 없거나 읽지 못한 부분은 카드 문장으로 따진다
@@ -727,9 +809,9 @@ function duActivate(id, effIdx, opt = {}) {
         else if (cost.type === 'detach') {
           const host = (c.mats && c.mats.length) ? c : (duMons(p).map(x => x.c).find(x => (x.mats || []).length) || c);
           for (let i = 0; i < (cost.n || 1); i++) { const pi = (l.costM || []).length ? (host.mats || []).findIndex(y => y.id === l.costM[i]) : -1; const mc = pi >= 0 ? host.mats.splice(pi, 1)[0] : (host.mats || []).pop(); if (!mc) { duMsg('warn', '제거할 엑시즈 소재가 부족합니다.'); break; } DU.p[mc.own].gy.push(mc); duLog(`「${duName(host)}」의 엑시즈 소재 「${duName(mc)}」을(를) 제거.`); duEv('gy', mc, { fromField: false }); }
-        } else if (cost.self) { duSend(c.id, { banish: 'banish', discard: 'discard', release: 'release', deck: 'deck', gy: 'send' }[cost.type] || 'send', { by: p }); DU.baseDirty = true; }
+        } else if (cost.self) { duSend(c.id, { banish: 'banish', discard: 'discard', release: 'release', deck: 'deck', gy: 'send' }[cost.type] || 'send', { by: p, cause: 'cost' }); DU.baseDirty = true; }
         if (l.costCtr) { const y = duFind(l.costCtr.id); if (y) { y.c.ctr = Math.max(0, (y.c.ctr || 0) - l.costCtr.n); duLog(`코스트: 「${duName(y.c)}」의 카운터 ${l.costCtr.n}개 제거.`); } }
-        l.costB.forEach(cid => { duSend(cid, (l.costHow && l.costHow[cid]) || { banish: 'banish', discard: 'discard', release: 'release', deck: 'deck', gy: 'send' }[cost.type] || 'send', { by: p }); DU.baseDirty = true; });
+        l.costB.forEach(cid => { duSend(cid, (l.costHow && l.costHow[cid]) || { banish: 'banish', discard: 'discard', release: 'release', deck: 'deck', gy: 'send' }[cost.type] || 'send', { by: p, cause: 'cost' }); DU.baseDirty = true; });
       }
       if (key) DU.used[key] = true;
       { const dd = duDef(c, e); for (const st of (dd && dd.steps) || []) for (const a of st.acts) { const lk = a.lock; if (lk && lk.ok && lk.since === 'actTurn' && lk.who !== 'card' && lk.until === 'eot') (lk.who === 'either' ? [0, 1] : [lk.who === 'opp' ? duOther(p) : p]).forEach(q => DU.locks.push({ p: q, text: st.ko || '이 효과를 발동하는 턴의 제약', turn: DU.turnNo, until: 'eot', src: duName(c), lk, cid: c.id })); } }
@@ -750,6 +832,17 @@ function duActivate(id, effIdx, opt = {}) {
     });
   };
   const pickTargets = () => {
+    // 효과 정리 파일에 대상이 구조로 적혀 있으면 그것으로 고른다: 누구의 · 어디의 · 어떤 카드 · 몇 장
+    { const dT = duDef(c, e), q = dT && dT.target && dT.target.fx ? dT.target : null;
+      if (q && !DUI.noFile) {
+        const n = q.n || 1, zs = q.zones, zok = (x) => zs.some(z => z === 'field' ? duOnField(x.z) : z === 'mz' ? (x.z === 'mz' || x.z === 'emz') : z === 'pz' ? (x.z === 'st' && !!x.c.pz) : z === x.z);
+        const okk = (x) => zok(x) && !(q.other && x.c.id === c.id) && !(l.isAct && x.c.id === c.id) && duNpOk(q, x, p, c) !== false;
+        const cnt = duAll().filter(okk).length, piles = zs.filter(z => z === 'gy' || z === 'ban'), noList = piles.length > 0;
+        if (cnt < (q.upto ? 1 : n) && !noList) { chk.err.push(`대상으로 할 수 있는 카드가 없습니다 (${(e.text || '').match(/[^.。]*대상으로/) ? (e.text.match(/([^.。,，]*)대상으로/) || [0, ''])[1].trim().slice(0, 50) : ''}).`); commit(); return; }
+        l.tg = []; l.tgSrc = 'file';
+        DUI.pick = { title: `「${duName(c)}」 ${e.label}: 대상을 고르세요 (${n}장${q.upto ? '까지' : ''})`, cond: true, max: n, min: q.upto ? 1 : Math.min(n, Math.max(cnt, 1)), many: n > 1, sel: [], ok: okk, piles, done: (ids) => { l.tg = ids.slice(); commit(); } };
+        renderDuel(); return;
+      } }
     if (!spec || !spec.targeting) { commit(); return; }
     const zok = (x) => spec.zones.some(z => z === 'field' ? duOnField(x.z) : z === 'gy' ? x.z === 'gy' : x.z === 'ban');
     // 대상 문구에 적힌 조건(카드군 · 종족 · 속성 · 레벨 · 마법/함정 종류 · 뒷면)을 그대로 적용한다
@@ -811,6 +904,22 @@ function duActivate(id, effIdx, opt = {}) {
       if (cand.length === 1) { take(cand[0]); return; }
       DUI.pick = { title: `코스트: ${cost.text} — 카운터를 제거할 카드`, max: 1, min: 1, sel: [], ok: has, done: (ids) => take(duFind(ids[0])) }; renderDuel(); return;
     }
+    // 효과 정리 파일에 코스트가 구조로 적혀 있으면 그것으로 고른다: 어디의 · 어떤 카드 · 몇 장을 · 어떻게 (버리기 / 묘지로 / 제외 / 릴리스 / 덱으로)
+    { const dC = duDef(c, e), ks = dC && cost && !cost.self && !DUI.noFile ? (dC.cost || []).filter(k => !['detach', 'pay'].includes(k.act)) : [];
+      if (ks.length && ks.every(k => k.fx)) {
+        l.costB = []; l.costHow = {}; l.costSrc = 'file';
+        const HOW = { discard: 'discard', send: 'send', banish: 'banish', release: 'release', todeck: 'deck', bounce: 'hand' }, KO = { discard: '버리기', send: '묘지로 보내기', banish: '제외', release: '릴리스', todeck: '덱으로 되돌리기', bounce: '패로 되돌리기' };
+        const stepF = (i) => {
+          if (i >= ks.length) { pickTargets(); return; }
+          const k = ks[i], q = k.obj, n = q.n || 1, zs = q.zones, zok = (x) => zs.some(z => z === 'field' ? duOnField(x.z) : z === 'mz' ? (x.z === 'mz' || x.z === 'emz') : z === x.z);
+          const okk = (x) => zok(x) && x.c.id !== c.id && !l.costB.includes(x.c.id) && (q.whose === 'opp' ? (duOnField(x.z) ? x.c.ctrl : x.c.own) !== p : (duOnField(x.z) ? x.c.ctrl : x.c.own) === p) && duNpOk(Object.assign({}, q, { whose: undefined }), x, p, c) !== false;
+          const cnt = duAll().filter(okk).length;
+          if (cnt < n) { chk.err.push(`코스트로 낼 수 있는 카드가 부족합니다 (${KO[k.act]} ${n}장, 낼 수 있는 카드 ${cnt}장).`); pickTargets(); return; }
+          DUI.pick = { title: `코스트 — ${KO[k.act]} ${n}장`, cond: true, max: n, min: n, many: n > 1, sel: [], ok: okk, piles: zs.filter(z => z === 'gy' || z === 'ban'), done: (ids) => { ids.forEach(id => { l.costB.push(id); l.costHow[id] = HOW[k.act]; }); stepF(i + 1); } };
+          renderDuel();
+        };
+        stepF(0); return;
+      } }
     if (!cost || cost.self || ['lp', 'detach', 'reveal'].includes(cost.type) || !cost.n) { pickTargets(); return; }
     const head0 = (String(e.text || '').replace(/^[\u2460-\u2473]\s*[:：]\s*/, '').match(/^([\s\S]*?)(?:발동할 수 있다|발동한다)/) || [])[1] || '';
     let specs = []; try { specs = duCostParse(head0.split(/[.。]/).pop().replace(/^[^,、]*?(?:턴에|페이즈에|경우|때)[,、]\s*/, '')); } catch (er) {}
@@ -942,12 +1051,24 @@ function duSteps() {
     const fLock = new Map(); if (fdef) for (const st of fdef.steps || []) if (st.ko) { const a = st.acts.find(y => y.lock && y.lock.ok); if (a && st.acts.length === 1) fLock.set(fnorm(st.ko), a.lock); }
     const rSents = r.split(/(?<=[가-힣)\]"][.。])\s+/), fUse = new Map(); for (const s0 of rSents) { const st = fmap.get(fnorm(s0)); if (st) fUse.set(s0, st); }
     const FX_MV = { destroy: 'destroy', discard: 'discard', send: 'gy', banish: 'banish', bounce: 'hand', add: 'hand', todeck: 'deck', ss: 'summon' }, fKinds = new Set();
-    for (const st of fUse.values()) for (const a of st.acts) if (!a.passive && a.obj && (a.obj.self || a.obj.ref)) fKinds.add(FX_MV[a.v]);
+    for (const st of fUse.values()) for (const a of st.acts) { if (a.passive) continue; if (a.ctl) fKinds.add('control'); else if (a.posTo) fKinds.add('facedown'); else if (!a.lp && !a.stat && a.obj && (a.obj.self || a.obj.ref)) fKinds.add(FX_MV[a.v]); }
     const FX_KO = { ss: '특수 소환', add: '패에 넣기', destroy: '파괴', banish: '제외', send: '묘지로 보내기', bounce: '패로 되돌리기', todeck: '덱으로 되돌리기', discard: '버리기', draw: '드로우' };
     const fileStep = (st, s0) => st.acts.filter(a => !a.passive).forEach((a, ai) => {
       const q = a.obj || {}, toP = a.toP === 'opp' ? op : p, n = q.all ? 99 : (q.n || 1), optional = !!a.opt || !!q.upto;
-      const label = `${FX_KO[a.v]}${a.v === 'draw' ? ` ${a.n}장` : ''}: ${s0.trim().slice(0, 56)}${st.acts.length > 1 ? ` (${ai + 1})` : ''}`;
+      const xk = a.lp ? `LP ${a.lp.delta > 0 ? '+' : ''}${a.lp.delta}` : a.stat ? `${a.stat.keys.map(k => k === 'atk' ? '공격력' : '수비력').join(' / ')} ${a.stat.delta > 0 ? '+' : ''}${a.stat.delta}` : a.ctl ? '컨트롤 얻기' : a.posTo ? '표시 형식 변경' : null;
+      const label = `${xk || FX_KO[a.v]}${a.v === 'draw' ? ` ${a.n}장` : ''}: ${s0.trim().slice(0, 56)}${st.acts.length > 1 ? ` (${ai + 1})` : ''}`;
       add(label, (next) => {
+        // 이동이 아닌 처리: LP · 공격력 / 수비력 · 컨트롤 · 표시 형식
+        if (a.lp) { (a.lp.who === 'opp' ? [op] : a.lp.who === 'either' ? [p, op] : [p]).forEach(x => { if (a.lp.delta < 0) { const sh = duAll().find(y => duOnField(y.z) && y.c.ctrl === x && y.c.face !== 'down' && duMiscHas(y.c, 'noEffDmg')); if (sh) { duMsg('info', `「${duName(sh.c)}」의 효과로 ${duPN(x)}이(가) 받는 효과 데미지는 0이 됩니다.`); return; } } duLP(x, a.lp.delta, a.lp.delta < 0 ? '효과 데미지' : '회복'); }); next(); return; }
+        if (a.stat || a.ctl || a.posTo) {
+          const X = a.stat || a.ctl || a.posTo, run = (ids) => { ids.forEach(id => { const y = duFind(id); if (!y || !(y.z === 'mz' || y.z === 'emz')) return; if (y.c.id !== l.cid && shield(y.c)) return;
+              if (a.stat) a.stat.keys.forEach(k => duMod(y.c, k, a.stat.delta, null, a.stat.until === 'eot'));
+              else if (a.ctl) { const was = y.c.ctrl; duControl(id, p); if (a.ctl.until === 'eot' && was !== p) (DU.ctlBack = DU.ctlBack || []).push({ cid: id, to: was, turn: DU.turnNo }); }
+              else { const to = a.posTo.to; if (to === 'set') { y.c.face = 'down'; y.c.pos = 'def'; delete y.c.mod; duEv('facedown', y.c, {}); } else if (!duIsLink(y.c)) { const np2 = to === 'toggle' ? (y.c.face === 'down' ? 'atk' : y.c.pos === 'atk' ? 'def' : 'atk') : to; const wasDown = y.c.face === 'down'; y.c.face = 'up'; y.c.pos = np2; if (wasDown) duEv('summon', y.c, { sub: 'flip', flipOnly: true }); } duLog(`「${duName(y.c)}」: 표시 형식 변경.`); } }); duAuraClear(); next(); };
+          if (X.on === 'self') { run([l.cid]); return; }
+          const ids = l.tg.length ? l.tg.slice() : (R.fxLast || []).slice(); if (ids.length) { run(ids); return; }
+          DUI.pick = { title: `${xk} — 적용할 몬스터를 고르세요`, max: 5, min: 1, many: true, sel: [], ok: isMZ, done: run }; renderDuel(); return;
+        }
         if (a.v === 'draw') { (q.whose === 'opp' ? [op] : q.whose === 'either' ? [p, op] : [p]).forEach(x => duDraw(x, a.n)); next(); return; }
         // 어디의 카드인지 적혀 있지 않으면: 덱 · 패 · 엑스트라 덱은 자신의 것, 필드 · 묘지 · 제외는 양쪽
         const zs = q.zones || [], own = (x) => duOnField(x.z) ? x.c.ctrl : x.c.own;
@@ -2651,7 +2772,7 @@ function duExSummon(id, kind, ctx) {
           duLog(`${duPN(p)}: ${xs.map(x => '「' + duName(x.c) + '」').join(' · ')}을(를) 겹쳐 엑시즈 소환.`);
         } else {
           duLog(`${duPN(p)}: ${ko} 소재 — ${xs.map(x => '「' + duName(x.c) + '」').join(' · ')}.`);
-          xs.forEach(x => duSend(x.c.id, kind === 'ritual' ? 'release' : 'send', { by: p }));
+          xs.forEach(x => duSend(x.c.id, kind === 'ritual' ? 'release' : 'send', { by: p, cause: 'material', as: kind + 'Material' }));
         }
         duAuraClear();
         const place = (zn) => {

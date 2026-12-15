@@ -218,6 +218,82 @@ const tests = {
     await S(() => { window.__duel.DU.p[0].hand.length = 0; });
     ok(!/패의 장수/.test((await cond('m', 0)).join()), '패가 0장이면 통과', await cond('m', 0));
   },
+  async '효과 정리 파일로 유발 판정: 용도(싱크로 소재로서) · 원인(전투로) · 방법 제외(드로우 이외)'() {
+    const trig = () => S(() => window.__duel.DUI.trig.map(t => ({ cid: t.cid, label: t.label, src: t.src || 'core' })));
+    const has = async (k) => { const id = await S((k) => window.T[k].id, k); return (await trig()).filter(t => t.cid === id); };
+    // 튜닝 서포터 ②: 이 카드가 싱크로 소재로서 묘지로 보내졌을 경우
+    const syn = await S(() => { const D = window.__duel; const r = [...window.__ygo.DK.byKid.values()].find(r => r.ct === 'monster' && r.lv === 3 && D.duTypes({ id: -1, kid: r.kid }).includes('싱크로') && /^튜너 ＋ 튜너 이외의 몬스터 1장 이상\s/.test(r.text || '')); return r && r.kid; });
+    ok(!!syn, '레벨 3 싱크로 몬스터를 찾음', syn);
+    await setup(0, `T.tu = mk(K.rassy, 0); T.sup = mk(7986, 0); T.sup2 = mk(7986, 0); T.s = mk(${syn}, 0); DU.p[0].mz[0] = T.tu; DU.p[0].mz[1] = T.sup; DU.p[0].mz[2] = T.sup2; DU.p[0].extra.push(T.s);`);
+    await S(() => { const D = window.__duel; D.duSend(window.T.sup2.id, 'send', { by: 1, cause: 'effect' }); D.duAfter(); });
+    ok((await has('sup2')).length === 0, '효과로 묘지로 보내진 튜닝 서포터는 유발되지 않음', await trig());
+    await S(() => window.__duel.duAct('ex:synchro', window.T.s.id));
+    for (let k = 0; k < 2; k++) if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]');
+    await click(await card('tu')); await click(await card('sup')); await click('[data-du="pkok"]');
+    for (let k = 0; k < 2; k++) if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]');
+    await zp(); if (await S(() => !!(window.__duel.DUI.modal && window.__duel.DUI.modal.type === 'choice'))) await click('[data-du="mopt"]', 0);
+    ok((await has('sup')).some(t => t.src === 'file'), '싱크로 소재로 쓰여 묘지로 간 튜닝 서포터 ②가 「유발된 효과」에 오름 (파일 판정)', await trig());
+    // 거대쥐 ①: 이 카드가 전투로 파괴되어 묘지로 보내졌을 때
+    await setup(0, `T.a = mk(4915, 0); T.b = mk(4915, 0); DU.p[0].mz[0] = T.a; DU.p[0].mz[1] = T.b;`);
+    await S(() => { const D = window.__duel; D.duSend(window.T.a.id, 'destroy', { by: 1, cause: 'effect' }); D.duAfter(); });
+    ok((await has('a')).length === 0, '효과로 파괴된 거대쥐는 유발되지 않음', await trig());
+    await S(() => { const D = window.__duel; D.duSend(window.T.b.id, 'destroy', { by: 1, battle: true }); D.duAfter(); });
+    ok((await has('b')).length === 1, '전투로 파괴된 거대쥐는 유발됨', await trig());
+    // 아그니멀－캔들 ①: 이 카드가 드로우 이외의 방법으로 패에 넣어졌을 경우
+    await setup(0, `T.a = mk(18814, 0); T.b = mk(18814, 0); DU.p[0].deck.push(T.a, T.b); DU.p[0].noList = false;`);
+    await S(() => { const D = window.__duel; D.duDraw(0, 1); D.duAfter(); });
+    ok((await has('a')).length === 0, '드로우로 패에 들어온 캔들은 유발되지 않음', await trig());
+    await S(() => { const D = window.__duel; D.duSend(window.T.b.id, 'hand', { by: 0, cause: 'effect' }); D.duAfter(); });
+    ok((await has('b')).some(t => /①/.test(t.label)), '효과로 덱에서 패에 넣은 캔들 ①은 유발됨', await trig());
+  },
+  async '효과 정리 파일로 대상 · 코스트 고르기 (죽은 자의 소생 · 강제 탈출 장치 · 원 포 원)'() {
+    // 죽은 자의 소생: 자신 / 상대 묘지의 몬스터 1장
+    await setup(0, `T.sp = mk(4842, 0); T.m = mk(K.catsy, 1); T.s = mk(K.hide, 1); T.f = mk(K.pony, 1); DU.p[0].hand.push(T.sp); DU.p[1].gy.push(T.m, T.s); DU.p[1].mz[0] = T.f;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp();
+    const can = await S(() => { const D = window.__duel, pk = D.DUI.pick, T = window.T; return pk ? { m: pk.ok(D.duFind(T.m.id)), s: pk.ok(D.duFind(T.s.id)), f: pk.ok(D.duFind(T.f.id)) } : null; });
+    ok(can && can.m && !can.s && !can.f, '묘지의 몬스터만 대상으로 고를 수 있음 (묘지의 마법 · 필드의 몬스터는 불가)', can);
+    await click('[data-du="pkpile"][data-z="gy"]'); await click(`[data-du="mcard"][data-id="${await S(() => window.T.m.id)}"]`); await click('[data-du="mdone"]');
+    ok(await S(() => { const l = window.__duel.DU.chain[0]; return !!l && l.tgSrc === 'file' && l.tg[0] === window.T.m.id; }), '대상이 파일의 구조로 정해짐');
+    // 강제 탈출 장치: 필드의 몬스터 1장
+    await setup(0, `T.sp = mk(5914, 0, { face: 'down', turn: -1 }); T.m = mk(K.catsy, 1); T.s = mk(K.hide, 1, { face: 'down' }); DU.p[0].st[2] = T.sp; DU.p[1].mz[0] = T.m; DU.p[1].st[0] = T.s;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0));
+    for (let k = 0; k < 2; k++) if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]');
+    const can2 = await S(() => { const D = window.__duel, pk = D.DUI.pick, T = window.T; return pk ? { m: pk.ok(D.duFind(T.m.id)), s: pk.ok(D.duFind(T.s.id)), self: pk.ok(D.duFind(T.sp.id)) } : null; });
+    ok(can2 && can2.m && !can2.s && !can2.self, '필드의 몬스터만 대상으로 고를 수 있음 (세트된 마법 / 함정 불가)', can2);
+    // 원 포 원: 패에서 몬스터 1장을 묘지로 보내고 발동
+    await setup(0, `T.sp = mk(8197, 0); T.m = mk(K.catsy, 0); T.s = mk(K.hide, 0); T.l1 = mk(K.rabby, 0); DU.p[0].hand.push(T.sp, T.m, T.s); DU.p[0].deck.push(T.l1); DU.p[0].noList = false;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp();
+    const can3 = await S(() => { const D = window.__duel, pk = D.DUI.pick, T = window.T; return pk ? { title: pk.title, m: pk.ok(D.duFind(T.m.id)), s: pk.ok(D.duFind(T.s.id)), self: pk.ok(D.duFind(T.sp.id)) } : null; });
+    ok(can3 && /코스트/.test(can3.title) && can3.m && !can3.s && !can3.self, '코스트: 패의 몬스터만 낼 수 있음', can3);
+    await click(await card('m'));
+    for (let k = 0; k < 2; k++) if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]');
+    ok(await S(() => { const D = window.__duel, l = D.DU.chain[0]; return !!l && l.costSrc === 'file' && D.DU.p[0].gy.some(c => c.id === window.T.m.id); }), '고른 몬스터가 코스트로 묘지로 감 (파일의 구조)', await S(() => [window.__duel.DU.chain.length, window.__duel.DUI.modal && window.__duel.DUI.modal.lines]));
+    ok(await S(() => (window.__duel.DU.facts || []).some(t => t.cid === window.T.m.id && t.cause === 'cost')), '이동 기록에 원인이 「코스트」로 남음');
+  },
+  async '효과 정리 파일로 처리: LP (파이어 볼 · 다이안 켓) · 공격력 (돌진) · 컨트롤 (마음의 변화) · 표시 형식 (달의 서)'() {
+    const play = async (tg) => { await S(() => window.__duel.duActivate(window.T.sp.id, 0)); await zp(); for (let k = 0; k < 2; k++) if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]'); if (tg) await click(await card(tg)); await click('[data-du="pass"]'); await click('[data-du="resolve"]'); };
+    await setup(0, `T.sp = mk(4350, 0); DU.p[0].hand.push(T.sp);`); await play();
+    ok((await steps()).length === 1 && (await steps())[0].src === 'file', '파이어 볼: 처리 단계 1개, 「파일」', await steps());
+    await click('[data-du="stepall"]');
+    ok(await S(() => window.__duel.DU.p[1].lp === 7500 && window.__duel.DU.p[0].lp === 8000), '상대 LP만 500 줄어듦', await S(() => window.__duel.DU.p.map(P => P.lp)));
+    await setup(0, `T.sp = mk(4348, 0); DU.p[0].hand.push(T.sp);`); await play(); await click('[data-du="stepall"]');
+    ok(await S(() => window.__duel.DU.p[0].lp === 9000), '다이안 켓: 자신 LP 1000 회복');
+    await setup(0, `T.sp = mk(4905, 0); T.m = mk(K.catsy, 0); T.o = mk(K.pony, 0); DU.p[0].hand.push(T.sp); DU.p[0].mz[0] = T.m; DU.p[0].mz[1] = T.o;`);
+    const a0 = await S(() => window.__duel.duStat(window.T.m, 'atk')); await play('m');
+    ok((await steps()).length === 1, '돌진: 처리 단계가 겹치지 않고 1개', await steps());
+    await click('[data-du="stepall"]');
+    ok(await S(([a0]) => window.__duel.duStat(window.T.m, 'atk') === a0 + 700 && window.__duel.duStat(window.T.o, 'atk') === window.__duel.duStat(window.T.o, 'atk'), [a0]), '대상 몬스터의 공격력만 700 오름', await S(() => window.__duel.duStat(window.T.m, 'atk')));
+    await S(() => { const D = window.__duel; D.DU.chain = []; D.DU.res = null; D.duEndTurnRaw(); });
+    ok(await S(([a0]) => window.__duel.duStat(window.T.m, 'atk') === a0, [a0]), '턴이 끝나면 원래 공격력으로 돌아옴');
+    await setup(0, `T.sp = mk(4860, 0); T.m = mk(K.catsy, 1); DU.p[0].hand.push(T.sp); DU.p[1].mz[0] = T.m;`); await play('m');
+    ok((await steps()).length === 1, '마음의 변화: 처리 단계 1개', await steps());
+    await click('[data-du="stepall"]');
+    ok(await S(() => window.T.m.ctrl === 0), '대상 몬스터의 컨트롤을 얻음');
+    await click('[data-du="resnext"]'); await S(() => window.__duel.duSetPhaseRaw('end'));
+    ok(await S(() => window.T.m.ctrl === 1), '엔드 페이즈에 원래 컨트롤러에게 돌아감');
+    await setup(0, `T.sp = mk(5432, 0); T.m = mk(K.catsy, 1); DU.p[0].hand.push(T.sp); DU.p[1].mz[0] = T.m;`); await play('m'); await click('[data-du="stepall"]');
+    ok(await S(() => window.T.m.face === 'down' && window.T.m.pos === 'def'), '달의 서: 대상 몬스터가 뒷면 수비 표시가 됨');
+  },
   async '효과 정리 파일: 듀얼 중 1번 제한은 턴이 바뀌어도 유지'() {
     const pickKid = await S(() => { const D = window.__duel; for (const [kid, c] of Object.entries(D.fx)) { const i = c.effs.findIndex(e => e.limit && e.limit.per === 'duel' && e.kind === 'ignition' && e.zone === 'field' && !e.cost && !e.target && !(e.when || []).some(w => w.t !== 'phase')); if (i >= 0 && window.__ygo.DK.byKid.get(+kid) && window.__ygo.DK.byKid.get(+kid).ct === 'monster') return +kid; } return null; });
     ok(!!pickKid, '듀얼 중 1번인 기동 효과가 있는 몬스터를 파일에서 찾음', pickKid);

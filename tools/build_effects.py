@@ -509,6 +509,52 @@ KNOWN_TYPES = {'몬스터', '카드', '마법 / 함정', '마법', '함정', '�
 KNOWN_ZONES = {'field', 'deck', 'hand', 'gy', 'extra', 'ban', 'mz', 'st', 'fz', 'pz'}
 
 
+def obj_fx(o, q, zones_ok):
+    """대상 · 코스트의 「무엇을」이 보드가 그대로 쓸 수 있을 만큼 온전히 구조화되었는가."""
+    if not q or q.get('rel') or q.get('any') or q.get('notRaces') or q.get('notAttrs') or q.get('link') or q.get('def') or q.get('self') or q.get('ref') or q.get('all'): return False
+    if not q.get('n') or not q.get('zones') or any(z not in zones_ok for z in q['zones']): return False
+    if any(not n.get('ja') for n in q.get('names', [])) or len([n for n in q.get('names', []) if not n['set']]) > 1: return False
+    if any(t not in KNOWN_TYPES for t in q.get('types', [])) or any(r not in RACE_KO.values() for r in q.get('races', [])): return False
+    oj = (o or {}).get('ja')
+    if not oj: return False
+    sj, names = mask(oj)
+    return bool(np(re.sub(r'(?:を|から|の中から|より)$', '', sj), names).get('ok'))
+
+
+REFW = r'(このカード|そのモンスター|その相手モンスター|その自分のモンスター|対象のモンスター|対象の相手モンスター|選択したモンスター|選択した相手モンスター|そのカード)'
+
+
+def extra_parse(a):
+    """이동이 아닌 처리 동작: LP 변화 · 공격력 / 수비력 변화 · 컨트롤 · 표시 형식. 문장 전체가 정해진 꼴일 때만 구조로 적는다.
+      lp   { who: self | opp | either, delta }           데미지는 음수, 회복은 양수
+      stat { on: self | ref, keys: [atk, def], delta, until? }
+      ctl  { on: ref, to: self | opp, until? }           until: eot = 엔드 페이즈까지
+      posTo{ on: self | ref, to: atk | def | set | toggle }"""
+    s = re.sub(r'^(?:その後、|さらに、?|そして、?)', '', a.get('ja', '').translate(Z2H))
+    who = lambda w: 'either' if w.startswith('お互い') else WHO[w]
+    m = re.fullmatch(r'(自分|相手|お互い(?:のプレイヤー)?)(?:は|に|のライフに|のLPに)(\d+)(?:ポイントの?|の)?ダメージを(?:受ける|与える)', s)
+    if m: return {'lp': {'who': who(m.group(1)), 'delta': -int(m.group(2))}}
+    m = re.fullmatch(r'(自分|相手|お互い(?:のプレイヤー)?)は(\d+)(?:LP|ライフポイント|ライフ)(?:を)?回復する', s) or re.fullmatch(r'(自分|相手)(?:の)?(?:LP|ライフポイント|ライフ)を(\d+)(?:ポイント)?回復する', s)
+    if m: return {'lp': {'who': who(m.group(1)), 'delta': int(m.group(2))}}
+    on = lambda w: 'self' if w == 'このカード' else 'ref'
+    m = re.fullmatch(REFW + r'の(攻撃力・守備力|攻撃力|守備力)は、?(ターン終了時まで|エンドフェイズ時?まで)?、?(\d+)(?:ポイント)?(アップ|ダウン)する', s) or re.fullmatch(REFW + r'の(攻撃力・守備力|攻撃力|守備力)を、?(ターン終了時まで|エンドフェイズ時?まで)?、?(\d+)(?:ポイント)?(アップ|ダウン)する', s)
+    if m:
+        o = {'on': on(m.group(1)), 'keys': ['atk', 'def'] if '・' in m.group(2) else ['def' if m.group(2) == '守備力' else 'atk'], 'delta': int(m.group(4)) * (1 if m.group(5) == 'アップ' else -1)}
+        if m.group(3): o['until'] = 'eot'
+        return {'stat': o}
+    m = re.fullmatch(r'(?:' + REFW + r'の)?コントロールを(エンドフェイズ時?まで|ターン終了時まで)?得る', s) or re.fullmatch(r'(エンドフェイズ時?まで|ターン終了時まで)?' + REFW + r'のコントロールを(エンドフェイズ時?まで|ターン終了時まで)?得る', s)
+    if m:
+        g = [x for x in m.groups() if x]
+        o = {'on': 'ref', 'to': 'self'}
+        if any('まで' in x for x in g): o['until'] = 'eot'
+        return {'ctl': o}
+    m = re.fullmatch(REFW + r'を(表側)?(守備表示|攻撃表示|裏側守備表示)にする', s)
+    if m: return {'posTo': {'on': on(m.group(1)), 'to': {'守備表示': 'def', '攻撃表示': 'atk', '裏側守備表示': 'set'}[m.group(3)]}}
+    m = re.fullmatch(REFW + r'の表示形式を変更する', s)
+    if m: return {'posTo': {'on': on(m.group(1)), 'to': 'toggle'}}
+    return None
+
+
 def fx_ok(a, b):
     v = a.get('v'); q = b.get('obj') or {}
     if v not in FX_VERBS or a.get('passive') or a.get('note') or a.get('until'): return False
@@ -565,14 +611,27 @@ def build(report=False):
                         miss['cond'][nm] += 1
                     when.extend(ps)
                 if when: o['when'] = when
-                if e.get('cost'): o['cost'] = slim(e['cost'])
-                if e.get('target'): o['target'] = norm_obj(e['target'])
+                if e['kind'] == 'trigger':
+                    st['trig'] += 1
+                    evs = [w for w in when if w['t'] == 'event']
+                    if evs and all(w.get('ok') for w in when) and all(w.get('ev') in ('summon', 'move', 'flip', 'attack', 'battleDestroy', 'battleDamage') for w in evs): st['trig.fx'] += 1
+                if e.get('cost'):
+                    o['cost'] = slim(e['cost'])
+                    for raw, k in zip(e['cost'], o['cost']):
+                        st['cost'] += 1
+                        if raw.get('act') in ('discard', 'send', 'banish', 'release', 'todeck', 'bounce') and obj_fx(raw.get('obj'), k.get('obj'), {'hand', 'field', 'gy', 'ban', 'mz', 'st'}): k['fx'] = True; st['cost.fx'] += 1
+                        elif raw.get('act') in ('detach', 'pay'): st['cost.fx'] += 1   # 소재 제거 · LP 지불: 보드가 이미 구조로 처리
+                if e.get('target'):
+                    o['target'] = norm_obj(e['target']); st['target'] += 1
+                    if obj_fx(e['target'], o['target'], {'field', 'gy', 'ban', 'mz', 'st', 'fz', 'pz'}): o['target']['fx'] = True; st['target.fx'] += 1
                 steps = []
                 for s in e.get('steps', []):
                     acts = []
                     for a in s.get('acts', []):
                         b = slim(a); v = a.get('v'); st['act'] += 1
-                        if fx_ok(a, b): b['fx'] = True; st['act.fx'] += 1
+                        xp = extra_parse(a)
+                        if xp and not a.get('passive'): b.update(xp); b['fx'] = True; st['act.fx'] += 1; st['act.fx.extra'] += 1
+                        elif fx_ok(a, b): b['fx'] = True; st['act.fx'] += 1
                         if a.get('to'): b['toP'] = 'opp' if a['to'].startswith('相手') else 'self'
                         if v in MOVE:
                             to, how = MOVE[v]; frm = (a.get('obj') or {}).get('zones')
@@ -614,6 +673,8 @@ def build(report=False):
     print('발동 조건 구조화:', pct('cond.ok', 'cond'))
     print('처리 동작 구조화:', pct('act.ok', 'act'), '· 그중 이동', st['act.move'])
     print('보드가 파일만으로 실행하는 처리 문장:', pct('step.fx', 'step'), '· 동작', st['act.fx'])
+    print('유발 여부를 파일로 정하는 유발 효과:', pct('trig.fx', 'trig'))
+    print('대상 지정을 파일로:', pct('target.fx', 'target'), '· 코스트를 파일로:', pct('cost.fx', 'cost'))
     print('제약(할 수 없다) 구조화:', pct('lock.ok', 'lock'))
     print('횟수 제한이 있는 효과:', st['limit'], '· 턴', st['limit:turn'], '· 듀얼', st['limit:duel'], '· 앞면인 동안', st['limit:faceup'])
     if report:
