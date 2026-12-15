@@ -24,15 +24,18 @@ const duPN = (p) => DU.p[p].name;
 const duOther = (p) => 1 - p;
 const duCtrl = (p) => p === 0 ? 'me' : 'opp';
 
+// 「유발된 효과」 목록과 아직 따지지 않은 사건도 듀얼 상태와 함께 저장한다 (되돌리기 · 새로고침 뒤에도 유발된 효과가 남도록)
+const duPack = () => JSON.stringify(Object.assign({}, DU, { _trig: DUI.trig || [], _evq: DUI.evq || [], _rules: DUI.rules || [] }));
+function duUnpack(s) { DUI.trig = s._trig || []; DUI.evq = s._evq || []; DUI.rules = s._rules || []; delete s._trig; delete s._evq; delete s._rules; return s; }
 function duSave() {
   if (!DU) { store.set(DU_KEY, ''); return; }
-  store.set(DU_KEY, JSON.stringify(DU));
+  store.set(DU_KEY, duPack());
 }
 function duLoadSaved() {
-  try { const s = JSON.parse(store.get(DU_KEY) || 'null'); if (s && s.p && s.p.length === 2) DU = s; } catch {}
+  try { const s = JSON.parse(store.get(DU_KEY) || 'null'); if (s && s.p && s.p.length === 2) DU = duUnpack(s); } catch {}
 }
-function duSnap() { DUI.undo.push(JSON.stringify(DU)); if (DUI.undo.length > 40) DUI.undo.shift(); }
-function duUndo() { const s = DUI.undo.pop(); if (!s) return; DU = JSON.parse(s); DUI.sheet = DUI.pick = DUI.modal = null; DUI.msgs = [{ t: 'info', x: '한 단계 되돌렸습니다.' }]; duAfter(false); }
+function duSnap() { DUI.undo.push(duPack()); if (DUI.undo.length > 40) DUI.undo.shift(); }
+function duUndo() { const s = DUI.undo.pop(); if (!s) return; DU = duUnpack(JSON.parse(s)); DUI.steps = null; DUI.sheet = DUI.pick = DUI.modal = null; DUI.msgs = [{ t: 'info', x: '한 단계 되돌렸습니다.' }]; duAfter(false); }
 
 // ---------- 카드 정보 ----------
 const duRow = (kid) => kid ? DK.byKid.get(kid) : null;
@@ -2441,7 +2444,7 @@ function duEffMats(ctx, p, ko) {
 function duExSummon(id, kind, ctx) {
   const f = duFind(id); if (!f) { if (ctx && ctx.done) ctx.done(); return; }
   const c = f.c, p = c.own, ko = DU_EXKO[kind];
-  const eff = !!(ctx && ctx.eff), mr = eff ? duEffMats(ctx, p, ko) : null, fin = (scan) => { if (ctx && ctx.done) ctx.done(); else duAfter(scan); };
+  const eff = !!(ctx && ctx.eff), mr = eff ? duEffMats(ctx, p, ko) : null, fin = (scan) => { if (ctx && ctx.done) { if (scan !== false) duTrigScan(false); ctx.done(); } else duAfter(scan); };
   const chk = duCheckSummon(c, p, 'ss', { how: kind });
   if (kind === 'ritual') { /* 의식 마법의 효과 처리 중인지는 릴리스를 고른 뒤에 확인 */ }
   else if (eff) { /* 카드의 효과로 하는 소환: 누구의 턴 · 어느 페이즈인지, 체인이 쌓여 있는지와 상관없이 효과 처리 중에 한다 */ }
