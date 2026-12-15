@@ -245,6 +245,29 @@ def cond_parse1(ja0):
     if re.fullmatch(r'このカードに(?:X|エクシーズ)素材が(?:無い|ない)(?:場合|限り)に?', s): return {'t': 'state', 'subj': {'self': True, 'ok': True}, 'has': 'material', 'exists': False, 'ok': True}
     ev = event_parse(s, names)
     if ev: return ev
+    # ----- 발동할 때 정하는 것: 선언 · 대상 지정 (조건과 같은 자리에 적는다) -----
+    # 선언: 「属性を1つ宣言して」「カード名を1つ宣言して」「1～12までの任意のレベルを宣言して」
+    m = re.fullmatch(r'(属性|種族|カード名|カードの種類(?:（[^）]*）)?|モンスターの種類|レベル)を(\d+)(?:つ|種類)宣言して', s)
+    if m:
+        what = {'属性': 'attr', '種族': 'race', 'カード名': 'name', 'レベル': 'level'}.get(m.group(1), 'kind')
+        return {'t': 'declare', 'what': what, 'n': int(m.group(2))}
+    m = re.fullmatch(r'(\d+)[～~から](\d+)までの(?:任意の)?レベルを(?:1つ)?宣言して', s)
+    if m: return {'t': 'declare', 'what': 'level', 'n': 1, 'range': [int(m.group(1)), int(m.group(2))]}
+    # 대상 지정: 「…を1体選択して」「…を2体まで対象として」
+    m = re.fullmatch(r'(.+?)を(選択して|対象として|対象とし|選択し|選んで)(?:このカードを)?', s)
+    if m:
+        q = np(re.sub(r'(?<=[体枚])まで$', 'まで', m.group(1)), names)
+        o = {'t': 'target', 'obj': q, 'targets': m.group(2).startswith('対象') or m.group(2).startswith('選択'), 'ok': q['ok'] and bool(q.get('n') or q.get('all'))}
+        return o
+    # 수치 비교: LP · 패의 장수
+    m = re.fullmatch(r'(自分|相手)のLPが(相手|自分)より(少ない|多い|低い|高い)(?:場合|時)に?', s)
+    if m: return {'t': 'compare', 'a': 'lp.' + WHO[m.group(1)], 'op': '<' if m.group(3) in ('少ない', '低い') else '>', 'b': 'lp.' + WHO[m.group(2)]}
+    m = re.fullmatch(r'(自分|相手)のLPが(\d+)(以下|以上)の?(?:場合|時)に?', s)
+    if m: return {'t': 'compare', 'a': 'lp.' + WHO[m.group(1)], 'op': '<=' if m.group(3) == '以下' else '>=', 'b': int(m.group(2))}
+    m = re.fullmatch(r'(自分|相手)の手札が(\d+)枚(以下|以上)?の?(?:場合|時)に?', s)
+    if m: return {'t': 'compare', 'a': 'hand.' + WHO[m.group(1)], 'op': {'以下': '<=', '以上': '>=', None: '='}[m.group(3)], 'b': int(m.group(2))}
+    m = re.fullmatch(r'(自分|相手)の手札が(相手|自分)より(少ない|多い)(?:場合|時)に?', s)
+    if m: return {'t': 'compare', 'a': 'hand.' + WHO[m.group(1)], 'op': '<' if m.group(3) == '少ない' else '>', 'b': 'hand.' + WHO[m.group(2)]}
     return {'t': 'raw', 'ok': False}
 
 
@@ -280,11 +303,20 @@ def event_parse(s, names):
     m = re.fullmatch(r'(.+?)が(.+)', b)
     if not m: return None
     sub = subject(m.group(1), names); v = m.group(2)
-    cause = None
-    for ja, c in CAUSE:
+    by = None
+    mb = re.match(r'((?:自分|相手)の)?((?:「\d+」)+(?:モンスター|カード|魔法カード|罠カード|魔法・罠カード)?|(?:魔法|罠|魔法・罠)カード)の効果(?:で|によって)', v)
+    if mb:
+        q = np((mb.group(1) or '') + mb.group(2), names)
+        if q['ok']: q.pop('ok'); by = q; v = v[mb.end():]
+    cause = ['effect'] if by else None
+    for ja, c in ([] if by else CAUSE):
         if ja in v: cause = c; v = v.replace(ja, '', 1); break
     d = {}
     if cause: d['cause'] = cause
+    if by: d['byEffectOf'] = by   # 누구의 효과로 일어났는가
+    # 「ドロー以外の方法で」: 방법에 「~이외」
+    mx = re.match(r'ドロー以外の方法で', v)
+    if mx: d['exceptHow'] = ['draw']; v = v[mx.end():]
     # 용도: 「S素材として」「融合召喚の素材となって」 — 출발지는 묻지 않고, 무엇에 쓰여서 갔는지만 적는다
     mu = re.match(r'(融合|S|シンクロ|X|エクシーズ|L|リンク|儀式)(?:召喚の)?素材(?:として|となって?|になって?|とされて)', v)
     if mu:

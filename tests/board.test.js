@@ -192,6 +192,32 @@ const tests = {
     ok(await S(() => window.__duel.DU.chain.length === 1), '발동됨', await S(() => [window.__duel.DUI.modal && (window.__duel.DUI.modal.lines || window.__duel.DUI.modal.title), window.__duel.DUI.pick && window.__duel.DUI.pick.title, !!window.__duel.DUI.zpick, window.__duel.DUI.msgs.slice(-2)]));
     ok(/적용 중인 제한/.test((await S(() => window.__duel.duLockCheck(0, 'ss', window.T.m, 'hand'))).join()), '발동하는 순간부터(처리 전에도) 특수 소환 제약이 걸림');
   },
+  async '효과 정리 파일의 조건: 선언 (말살의 지명자 · 엘리멘트세이버 나르) · 수치 비교 (다이너 베이스 · 인페르니티 미라지)'() {
+    // 말살의 지명자: 카드명을 1개 선언하고 발동
+    await setup(0, `T.sp = mk(14627, 0); DU.p[0].hand.push(T.sp); DU.p[0].deck.push(mk(K.catsy, 0)); DU.p[0].noList = false;`);
+    await S(() => window.__duel.duActivate(window.T.sp.id, 0));
+    ok(await S(() => !!(window.__duel.DUI.modal && window.__duel.DUI.modal.type === 'search' && /카드명을 선언/.test(window.__duel.DUI.modal.title))), '발동하면 카드명을 선언하는 창이 뜸', await S(() => window.__duel.DUI.modal && window.__duel.DUI.modal.title));
+    await S((kid) => window.__duel.DUI.modal.done(kid), K.catsy); await zp();
+    for (let k = 0; k < 2; k++) if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]');
+    ok(await S((kid) => { const l = window.__duel.DU.chain[0]; return !!l && l.decl && l.decl[0].what === 'name' && l.decl[0].value === kid; }, K.catsy), '선언한 카드명이 체인에 기록됨', await S(() => window.__duel.DU.chain[0] && window.__duel.DU.chain[0].decl));
+    ok(await S(() => /선언: 「메르피 캣시」/.test(window.__duel.DU.log.slice(-1)[0])), '기록에 선언 내용이 남음 (상대도 보는 정보)', await S(() => window.__duel.DU.log.slice(-1)));
+    // 엘리멘트세이버 나르 ②: 속성을 1개 선언
+    await setup(0, `T.n = mk(13575, 0); DU.p[0].gy.push(T.n);`);
+    await S(() => window.__duel.duActivate(window.T.n.id, 1));
+    for (let k = 0; k < 2; k++) if (await pg.locator('[data-du="mgo"]').count()) await click('[data-du="mgo"]');
+    ok(await S(() => { const m = window.__duel.DUI.modal; return !!m && m.type === 'choice' && m.opts.length === 7 && /속성/.test(m.title); }), '속성 7가지 중에서 선언', await S(() => window.__duel.DUI.modal && window.__duel.DUI.modal.title));
+    // 다이너 베이스 ①: 자신의 LP가 상대보다 적을 경우
+    await setup(0, `T.d = mk(6836, 0); DU.p[0].hand.push(T.d);`);
+    const cond = (k, i) => S(([k, i]) => { const D = window.__duel; return D.duActCond(window.T[k], D.duEffs(window.T[k])[i], 0); }, [k, i]);
+    ok(/LP/.test((await cond('d', 0)).join()), 'LP가 같으면 조건을 만족하지 않음', await cond('d', 0));
+    await S(() => { window.__duel.DU.p[0].lp = 3000; });
+    ok((await cond('d', 0)).length === 0, '자신의 LP가 더 적으면 통과', await cond('d', 0));
+    // 인페르니티 미라지: 자신의 패가 0장일 경우
+    await setup(0, `T.m = mk(8788, 0); T.h = mk(K.catsy, 0); DU.p[0].mz[1] = T.m; DU.p[0].hand.push(T.h);`);
+    ok(/패의 장수/.test((await cond('m', 0)).join()), '패가 1장이면 조건을 만족하지 않음', await cond('m', 0));
+    await S(() => { window.__duel.DU.p[0].hand.length = 0; });
+    ok(!/패의 장수/.test((await cond('m', 0)).join()), '패가 0장이면 통과', await cond('m', 0));
+  },
   async '효과 정리 파일: 듀얼 중 1번 제한은 턴이 바뀌어도 유지'() {
     const pickKid = await S(() => { const D = window.__duel; for (const [kid, c] of Object.entries(D.fx)) { const i = c.effs.findIndex(e => e.limit && e.limit.per === 'duel' && e.kind === 'ignition' && e.zone === 'field' && !e.cost && !e.target && !(e.when || []).some(w => w.t !== 'phase')); if (i >= 0 && window.__ygo.DK.byKid.get(+kid) && window.__ygo.DK.byKid.get(+kid).ct === 'monster') return +kid; } return null; });
     ok(!!pickKid, '듀얼 중 1번인 기동 효과가 있는 몬스터를 파일에서 찾음', pickKid);

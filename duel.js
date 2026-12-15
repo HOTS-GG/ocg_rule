@@ -621,6 +621,13 @@ function duWhenTest(w, c, p) {
     }
     return null;
   }
+  if (w.t === 'compare') {
+    // LP · 패의 장수 비교
+    const val = (k) => { if (typeof k === 'number') return k; const [what, who] = k.split('.'), q = who === 'opp' ? duOther(p) : p; return what === 'lp' ? DU.p[q].lp : DU.p[q].hand.length; };
+    const a = val(w.a), b = val(w.b), okc = w.op === '<' ? a < b : w.op === '>' ? a > b : w.op === '<=' ? a <= b : w.op === '>=' ? a >= b : a === b;
+    const nm = (k) => typeof k === 'number' ? String(k) : `${k.endsWith('.opp') ? '상대' : '자신'}의 ${k.startsWith('lp') ? 'LP' : '패의 장수'}`;
+    return okc ? null : `${nm(w.a)}(${a})이(가) ${nm(w.b)}${typeof w.b === 'number' ? '' : `(${b})`}${{ '<': '보다 적어야', '>': '보다 많아야', '<=': ' 이하여야', '>=': ' 이상이어야', '=': '(이)어야' }[w.op]} 합니다.`;
+  }
   if (w.t === 'happened' && w.ev === 'move' && (w.window || 'thisTurn') === 'thisTurn') {
     // at: 실제로 발동하는 시점 (없으면 그 턴 안이면 언제든)
     if (w.at) { const ph = { main: ['main1', 'main2'] }[w.at.phase] || [w.at.phase]; if (!ph.includes(DU.phase)) return `${PHASE_KO[ph[0]] || w.at.phase}에 발동하는 효과입니다.`; if (w.at.turn === 'self' && DU.turn !== p) return '자신 턴에만 발동할 수 있습니다.'; if (w.at.turn === 'opp' && DU.turn === p) return '상대 턴에만 발동할 수 있습니다.'; }
@@ -668,6 +675,14 @@ function duActCond(c, e, p) {
     if (!ok && !out.length) out.push(`발동 조건을 만족하지 않습니다: ${cl}`);
   }
   return out;
+}
+// 선언할 값을 고르게 한다
+const DU_DECL = { attr: ['속성', [['dark', '어둠'], ['light', '빛'], ['earth', '땅'], ['water', '물'], ['fire', '화염'], ['wind', '바람'], ['divine', '신']]], kind: ['카드의 종류', [['monster', '몬스터'], ['spell', '마법'], ['trap', '함정']]] };
+const duDeclKo = (d) => d.what === 'name' ? `「${duName({ kid: d.value })}」` : d.what === 'level' ? `레벨 ${d.value}` : d.what === 'race' ? d.value : ((DU_DECL[d.what] || [0, []])[1].find(x => x[0] === d.value) || [0, d.value])[1];
+function duDeclare(w, title, cb) {
+  if (w.what === 'name') { DUI.modal = { type: 'search', title: `${title}: 카드명을 선언하세요`, q: '', done: (kid) => { DUI.modal = null; cb(kid); } }; renderDuel(); return; }
+  const opts = w.what === 'race' ? [...new Set([...DK.byKid.values()].map(r => r.race).filter(Boolean))].sort().map(r => [r, r]) : w.what === 'level' ? Array.from({ length: (w.range ? w.range[1] - w.range[0] : 11) + 1 }, (_, i) => String((w.range ? w.range[0] : 1) + i)).map(v => [v, '레벨 ' + v]) : (DU_DECL[w.what] || [0, []])[1];
+  DUI.modal = { type: 'choice', title: `${title}: ${w.what === 'race' ? '종족' : w.what === 'level' ? '레벨' : (DU_DECL[w.what] || ['값'])[0]}을(를) 선언하세요`, opts, done: (v) => cb(w.what === 'level' ? Number(v) : v) }; renderDuel();
 }
 function duCanAct(c, effIdx) {
   const f = duFind(c.id); if (!f) return { ok: false, why: ['카드를 찾을 수 없습니다.'] };
@@ -724,7 +739,8 @@ function duActivate(id, effIdx, opt = {}) {
       DU.chain.push(l);
       duAccum({ ev: 'act', p, ct: row.ct, prop: row.prop, cid: c.id }); duCtrAcc({ ev: 'act', p, ct: row.ct, cid: c.id });
       DUI.trig = DUI.trig.filter(t => !(t.cid === c.id && t.eff === effIdx));
-      duLog(`체인 ${DU.chain.length} · ${duPN(p)}: 「${l.name}」 ${e.label} 발동${l.tg.length ? ' (대상: ' + l.tg.map(t => { const x = duFind(t); return x ? '「' + duName(x.c) + '」' : '?'; }).join(' · ') + ')' : ''}.`);
+      duLog(`체인 ${DU.chain.length} · ${duPN(p)}: 「${l.name}」 ${e.label} 발동${l.tg.length ? ' (대상: ' + l.tg.map(t => { const x = duFind(t); return x ? '「' + duName(x.c) + '」' : '?'; }).join(' · ') + ')' : ''}${(l.decl || []).length ? ' (선언: ' + l.decl.map(duDeclKo).join(' · ') + ')' : ''}.`);
+      if ((l.decl || []).length) duMsg('info', `「${l.name}」: ${l.decl.map(duDeclKo).join(' · ')}을(를) 선언했습니다.`);
       duEv('activate', c, { by: duCtrl(p) }); duRuleEv({ ev: 'act', cid: c.id, p });
       if (r) fix(r.info).forEach(x => duMsg('info', x));
       DU.prio = duOther(p); DU.passes = 0;
@@ -830,7 +846,9 @@ function duActivate(id, effIdx, opt = {}) {
     renderDuel();
   };
   // 발동 자체가 룰에 맞지 않으면 코스트·대상을 고르기 전에 먼저 알린다
-  const pickZone = () => { if (e.isAct && f.z === 'hand' && (duRow(c.kid) || {}).prop !== 'field' && !DUI.dry) duZoneAsk(c, p, 'st', (zn) => { if (zn) l.zi = zn.i; pickCost(); }); else pickCost(); };
+  const pickZone0 = () => { if (e.isAct && f.z === 'hand' && (duRow(c.kid) || {}).prop !== 'field' && !DUI.dry) duZoneAsk(c, p, 'st', (zn) => { if (zn) l.zi = zn.i; pickCost(); }); else pickCost(); };
+  // 선언: 「속성을 1개 선언하고」「카드명을 1개 선언하고」 — 발동할 때 정하고, 체인에 함께 기록한다 (상대도 볼 수 있는 정보)
+  const pickZone = () => { const ds = ((duDef(c, e) || {}).when || []).filter(w => w.t === 'declare'); if (!ds.length || DUI.dry) { pickZone0(); return; } l.decl = []; const go = (i) => { if (i >= ds.length) { pickZone0(); return; } duDeclare(ds[i], `「${duName(c)}」 ${e.label}`, (v) => { l.decl.push({ what: ds[i].what, value: v }); go(i + 1); }); }; go(0); };
   if (chk.err.length) duConfirm({ err: chk.err.splice(0), warn: chk.warn.splice(0) }, pickZone); else pickZone();
 }
 function duPass() {
