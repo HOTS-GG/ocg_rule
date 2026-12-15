@@ -1,2 +1,3 @@
 .claude/
 .audit/
+__pycache__/
