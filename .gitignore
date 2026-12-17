@@ -1,3 +1,6 @@
 .claude/
 .audit/
 __pycache__/
+tools/.cache/
+tools/.out/
+node_modules/

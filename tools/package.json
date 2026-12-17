@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "효과 정의 생성 도구의 의존성 (npm install 은 tools/ 에서)",
+  "devDependencies": {
+    "jsdom": "^31.3.0"
+  }
+}
